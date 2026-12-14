@@ -831,6 +831,115 @@ try {
   const landedAt = `${String(afterNudge.start_at.getUTCHours()).padStart(2, '0')}:${String(afterNudge.start_at.getUTCMinutes()).padStart(2, '0')}`;
   check('  …and it lands exactly where the preview promised', landedAt === previewAt.at,
     `preview said ${previewAt.at}, it landed at ${landedAt}`);
+  // ── THE WEEK YOU WERE LOOKING AT IS THE WEEK YOU ARE LEFT ON ───────────────────────────────────
+  // refresh() is `router.replace(router.asPath)` and the drag reaches it from a useEffect([]), so
+  // it replaced the URL with the path captured AT MOUNT. Next copies asPath BY VALUE into the
+  // context object (makePublicRouterInstance — "makes sure query is not stateful"), so a
+  // client-side week change never reaches that closure: drop a booking on any week but the one the
+  // page loaded on and the diary threw you back to the loaded week.
+  //
+  // THE ENTRY IS THE WHOLE POINT, and is why nothing above could have caught it. Every clause in
+  // this file reaches the diary with pg.goto AT the fixture's own date, which makes the mount-time
+  // path the right one and hides the defect completely. These three travel the way a person does —
+  // by pressing the arrow — and that is the only reason they can see it.
+  console.log('\n— the week you were looking at is the week you are left on —');
+
+  const dowOf = (d) => d.getUTCDay();
+  /** An OPEN day in the week `weeks` from today, so the fixture has working minutes to sit in. */
+  const openDayIn = (weeks) => {
+    const b = new Date();
+    b.setUTCHours(0, 0, 0, 0);
+    b.setUTCDate(b.getUTCDate() + weeks * 7);
+    b.setUTCDate(b.getUTCDate() - ((b.getUTCDay() + 6) % 7));   // back to that week's Monday
+    for (let i = 0; i < 7; i += 1) {
+      const d = new Date(b.getTime() + i * 86_400_000);
+      if (DAYS.includes(dowOf(d))) return d;
+    }
+    return b;
+  };
+  const wkLift = await prisma.resource.create({ data: { site_id: site.id, name: `${PREFIX} Lift W`, type: 'lift' }, select: { id: true } });
+  // FIVE WEEKS OUT AND BACK, deliberately clear of DAY0/DAY1 (three and four weeks out) so these
+  // fixtures cannot collide with the gesture cards above and read as the product refusing.
+  const weekCases = [
+    { key: 'FUT', label: 'a FUTURE week', weeks: 5 },
+    { key: 'PAST', label: 'a PAST week', weeks: -5 },
+    // THE CONTROL, and it earns its place: with nothing navigated the mount-time path IS the
+    // current path, so this clause passes with the defect and without it. It is what shows the two
+    // above are measuring the NAVIGATION and not simply "a drop changes the URL".
+    { key: 'NOW', label: 'the CURRENT week (the control — passes either way)', weeks: 0 },
+  ];
+  for (const wc of weekCases) {
+    const day = openDayIn(wc.weeks);
+    const reg = `${PREFIX}WK${wc.key}`;
+    const startAt = new Date(day.getTime() + (OPEN + 1) * 60 * MIN);
+    const dropMin = (OPEN + 3) * 60;
+    const working = (d) => OC.isWorkingMoment(d.toISOString(), OPEN, CLOSE, DAYS, BREAKS);
+    check(`premise: ${wc.label} — ${ymd(day)} has working minutes at both ends of the drag`,
+      DAYS.includes(dowOf(day)) && working(startAt) && working(new Date(day.getTime() + dropMin * MIN)),
+      `${ymd(day)} dow=${dowOf(day)} ${OPEN + 1}:00 → ${OPEN + 3}:00`);
+    const cardId = await mkCard(`WK${wc.key}`, 'accepted', startAt, 60, wkLift.id);
+
+    // THE MOUNT-TIME PATH: today's week, loaded for real. Everything after this is client-side.
+    await pg.goto(`${origin}/admin/diary?site=${site.id}&view=week&date=${ymd(new Date())}`, { waitUntil: 'domcontentloaded' });
+    await pg.waitForSelector('[data-col-date]', { timeout: 30000 });
+    const onScreen = () => pg.evaluate((d) => !!document.querySelector(`[data-col-date="${d}"]`), ymd(day));
+    let hops = 0;
+    while (hops < 12 && !(await onScreen())) {
+      const dateBeforeHop = new URL(pg.url()).searchParams.get('date');
+      // THE GLYPH, not the aria-label: the label goes through `t` and this clause is not about
+      // translation. Two layouts render the arrows, so the first one on screen is the one pressed.
+      await pg.locator(`a:has-text("${wc.weeks < 0 ? '←' : '→'}")`).first().click();
+      await pg.waitForFunction((d) => new URL(location.href).searchParams.get('date') !== d, dateBeforeHop, { timeout: 15000 }).catch(() => {});
+      hops += 1;
+    }
+    check(`  …the arrow reached ${ymd(day)} in ${hops} hop(s), without reloading the page`, await onScreen(),
+      `url=${pg.url()}`);
+
+    const urlBefore = new URL(pg.url()).searchParams.get('date');
+    const colsBefore = await pg.evaluate(() => [...document.querySelectorAll('[data-col-date]')].map((e) => e.getAttribute('data-col-date')).join(','));
+
+    await pg.locator(`[data-reg="${reg}"]`).scrollIntoViewIfNeeded().catch(() => {});
+    // TWO AGREEING FRAMES before measuring, for the reason the gesture clauses above give: a rect
+    // read while the scroller is still animating is wrong by the time the mouse arrives.
+    await pg.waitForFunction((r) => {
+      const el = document.querySelector(`[data-reg="${r}"]`);
+      if (!el) return false;
+      const now = Math.round(el.getBoundingClientRect().top);
+      const prev = window.__wkTop;
+      window.__wkTop = now;
+      return prev === now;
+    }, reg, { timeout: 15000, polling: 120 }).catch(() => {});
+    const g = await pg.evaluate((a) => {
+      const b = document.querySelector(`[data-reg="${a.reg}"]`)?.getBoundingClientRect();
+      const c = document.querySelector(`[data-col-date="${a.day}"]`)?.getBoundingClientRect();
+      return b && c ? { bx: b.left + b.width / 2, by: b.top + 8, cx: c.left + c.width / 2, ctop: c.top } : null;
+    }, { reg, day: ymd(day) });
+    check(`  …and the block is on the board to drag`, !!g, g ? '' : `no block for ${reg}`);
+
+    const before = await prisma.jobCard.findUnique({ where: { id: cardId }, select: { start_at: true } });
+    if (g) {
+      // IN WEEK VIEW A COLUMN IS A DAY, so dropping in the same column changes WHEN and keeps the
+      // lift — the simplest real move, and the one that needs no second resource to land on.
+      await pg.mouse.move(g.bx, g.by);
+      await pg.mouse.down();
+      await pg.mouse.move(g.cx, g.ctop + dropMin, { steps: 12 });
+      await pg.mouse.up();
+      await pg.waitForFunction(() => !!document.querySelector('[data-testid="move-result"]'), null, { timeout: 20000 }).catch(() => {});
+      // THE REPLACE IS THE SUBJECT, so wait for the route to finish rather than reading mid-flight.
+      await pg.waitForTimeout(1500);
+    }
+    const after = await prisma.jobCard.findUnique({ where: { id: cardId }, select: { start_at: true } });
+    // POSITIVE FIRST. If the booking did not move, refresh() never ran and both clauses below are
+    // true of a drop that never happened — the vacuous pass this whole section exists to avoid.
+    check(`  …the booking MOVED`, after.start_at.getTime() !== before.start_at.getTime(),
+      `${before.start_at.toISOString()} → ${after.start_at.toISOString()}`);
+    const urlAfter = new URL(pg.url()).searchParams.get('date');
+    const colsAfter = await pg.evaluate(() => [...document.querySelectorAll('[data-col-date]')].map((e) => e.getAttribute('data-col-date')).join(','));
+    check(`  …and the ?date= anchor did NOT jump`, urlAfter === urlBefore, `${urlBefore} → ${urlAfter}`);
+    check(`  …and the SAME week is still on screen`, colsAfter === colsBefore,
+      `${colsBefore}  →  ${colsAfter}`);
+  }
+
 } catch (e) {
   check('run completed', false, describeError(e).slice(0, 400));
 } finally {

@@ -685,7 +685,24 @@ export default function DiaryPage(props: PageProps) {
   const hasWeekLeave = view === 'week' && days.some((d) => (leaveBanners[d.date] ?? []).length > 0);
   const headH = showDayTotals ? (hasWeekLeave ? 'h-16' : 'h-12') : (hasWeekLeave ? 'h-11' : 'h-7');
   const router = useRouter();
-  const refresh = () => router.replace(router.asPath);
+  /**
+   * THE PATH AS IT IS NOW, NOT AS IT WAS AT MOUNT.
+   *
+   * `refresh()` is reached from the drag's pointerup, which lives in a useEffect([]) — one
+   * registration, reading refs, for the reasons that effect documents. So it closes over the FIRST
+   * render's `router`, and Next copies `asPath` BY VALUE into the object it puts in RouterContext
+   * (makePublicRouterInstance: "makes sure query is not stateful"). Changing week is a <Link> to the
+   * same route, which re-renders without remounting — so that captured snapshot kept pointing at the
+   * week the page was LOADED on, and every drop threw the user back to it.
+   *
+   * A ref rather than deps on the effect: re-registering window pointer listeners on every render
+   * to carry one string is the worse trade, and this is the same idiom as pressRef / dragRef /
+   * paneIdRef a few lines down. Note the neighbouring effect's `router.events` is fine without
+   * this — Next re-attaches `events` as a static property, which is precisely why `asPath` is not.
+   */
+  const asPathRef = useRef(router.asPath);
+  asPathRef.current = router.asPath;
+  const refresh = () => router.replace(asPathRef.current);
   // STAGE 1 — the grid now spans the FULL 24h day (00:00–24:00); it scrolls and lands on the working
   // day. Blocks/lunch/gridlines position by absolute minute-of-midnight. The booking ENGINE is unchanged
   // — footprints still live inside working hours; out-of-hours is display space only.
