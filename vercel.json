@@ -26,6 +26,10 @@
     {
       "path": "/api/cron/operator-alerts",
       "schedule": "40 * * * *"
+    },
+    {
+      "path": "/api/cron/leave-carryover-lapse",
+      "schedule": "50 3 * * *"
     }
   ]
 }

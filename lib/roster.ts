@@ -20,7 +20,7 @@
 import { prisma } from '@/lib/db';
 import type { Visibility } from '@/lib/site-visibility';
 import { rosteredWeekdays, isRosteredOn, dayKey, valuesAtWindowEnd, isNullableNumber } from '@/lib/capacity';
-import { DEDUCTS_ALLOWANCE, LeaveTypeKey } from '@/lib/leave-types';
+import { deductingDays, splitTaken, lapsedDaysAsAt } from '@/lib/leave-carryover';
 
 export type RosterLeaveRow = {
   id: string; date: string; hours: number | null; type: string; status: string; siteId: string;
@@ -52,6 +52,20 @@ export function planLeaveRange(
   }
   return { book, skipped };
 }
+/** What a person carried INTO the year being viewed, and what became of it. */
+export type RosterCarryover = {
+  fromYear: number;
+  days: number;
+  used: number;
+  remaining: number;
+  expiresOn: string;
+  /** NULL while the deadline is ahead — not 0. Nothing has lapsed and nothing is yet safe. */
+  lapsedDays: number | null;
+  /** What the sweep has on record. Must equal lapsedDays once the deadline has passed. */
+  stampedDays: number | null;
+  overrideDays: number | null;
+  overrideReason: string | null;
+};
 export type RosterPerson = {
   id: string;
   name: string;
@@ -59,8 +73,10 @@ export type RosterPerson = {
   isChargeable: boolean;
   contractedHoursPerDay: number | null;
   allowanceDays: number | null;
-  takenDays: number;
-  balanceDays: number | null; // null when allowance is null
+  takenDays: number;          // everything allowance-deducting they took this year
+  entitlementTakenDays: number; // …less whatever came out of a carried balance
+  balanceDays: number | null; // allowance − entitlementTakenDays; null when allowance is null
+  carryover: RosterCarryover | null;
   homeSiteId: string | null;
   alsoAtSiteIds: string[];
   isSelf: boolean;
@@ -73,6 +89,9 @@ export type Roster = {
   canWrite: boolean;    // any-write capability (admin or manager) — per-person editable still applies
   canEditAllowance: boolean; // ADMIN only
   year: number;
+  /** The tenant's carry-over policy. maxDays 0 = off. */
+  carryoverMaxDays: number;
+  carryoverExpiryMonths: number;
 };
 
 const dayISO = (d: Date) => d.toISOString().slice(0, 10);
@@ -94,6 +113,23 @@ export async function buildRoster(groupId: string, vis: Visibility, year: number
     select: { id: true, site_name: true, created_at: true },
   })) as any[];
   const siteCreated = new Map<string, number>(sites.map((s: any) => [s.id, s.created_at.getTime()]));
+
+  // The policy, and the grants carried INTO the year being viewed — from_year is the year before it.
+  const [grp, carried] = await Promise.all([
+    prisma.group.findUnique({
+      where: { id: groupId },
+      select: { leave_carryover_max_days: true, leave_carryover_expiry_months: true },
+    }) as any,
+    prisma.leaveCarryOver.findMany({
+      where: { group_id: groupId, from_year: year - 1 },
+      select: {
+        cost_person_id: true, from_year: true, days: true, expires_on: true,
+        lapsed_days: true, override_days: true, override_reason: true,
+      },
+    }) as any,
+  ]);
+  const carryByPerson = new Map<string, any>((carried as any[]).map((c) => [c.cost_person_id, c]));
+  const todayKey = new Date().toISOString().slice(0, 10);
 
   const all = (await prisma.costPerson.findMany({
     where: { group_id: groupId, is_active: true },
@@ -131,12 +167,28 @@ export async function buildRoster(groupId: string, vis: Visibility, year: number
     // ONLY allowance-deducting types move the balance (lib/leave-types DEDUCTS_ALLOWANCE —
     // annual + closure). sick/compassionate/parental/training/other still show in the list AND
     // still drop capacity (getAvailableHours is type-blind by design) but are allowance-neutral.
-    let taken = 0;
-    for (const l of p.leave) {
-      if (!DEDUCTS_ALLOWANCE[l.type as LeaveTypeKey]) continue;
-      taken += l.hours == null ? 1 : (contracted ? Number(l.hours) / contracted : 1);
-    }
-    taken = Math.round(taken * 100) / 100;
+    const deducting = deductingDays(
+      p.leave.map((l: any) => ({ date: dayISO(l.date), hours: l.hours == null ? null : Number(l.hours), type: l.type })),
+      contracted,
+    );
+    const taken = Math.round(deducting.reduce((a, d) => a + d.days, 0) * 100) / 100;
+
+    // ORDER OF USE: carried days go first, but only to leave dated on or before the deadline.
+    const c = carryByPerson.get(p.id);
+    const carriedDays = c ? Number(c.days) : 0;
+    const expiresOn = c ? dayISO(c.expires_on) : null;
+    const split = splitTaken({ carriedDays, expiresOn, deducting });
+    const carryover: RosterCarryover | null = c ? {
+      fromYear: c.from_year,
+      days: carriedDays,
+      used: split.carriedUsed,
+      remaining: split.carriedRemaining,
+      expiresOn: expiresOn as string,
+      lapsedDays: lapsedDaysAsAt({ carriedDays, carriedUsed: split.carriedUsed, expiresOn: expiresOn as string, asOf: todayKey }),
+      stampedDays: c.lapsed_days == null ? null : Number(c.lapsed_days),
+      overrideDays: c.override_days == null ? null : Number(c.override_days),
+      overrideReason: c.override_reason ?? null,
+    } : null;
     const { home, also } = homeSite(p.allocations.map((a: any) => ({ site_id: a.site_id, percent: Number(a.percent), created: siteCreated.get(a.site_id) ?? 0 })));
     const self = isSelf(p);
     return {
@@ -145,7 +197,9 @@ export async function buildRoster(groupId: string, vis: Visibility, year: number
       contractedHoursPerDay: contracted,
       allowanceDays: allowance,
       takenDays: taken,
-      balanceDays: allowance == null ? null : Math.round((allowance - taken) * 100) / 100,
+      entitlementTakenDays: split.entitlementUsed,
+      balanceDays: allowance == null ? null : Math.round((allowance - split.entitlementUsed) * 100) / 100,
+      carryover,
       homeSiteId: home, alsoAtSiteIds: also,
       isSelf: self,
       editable: vis.isAdmin || (vis.role === 'SITE_MANAGER' && inManagedSite(p)),
@@ -159,6 +213,8 @@ export async function buildRoster(groupId: string, vis: Visibility, year: number
     canWrite: vis.isAdmin || vis.role === 'SITE_MANAGER',
     canEditAllowance: vis.isAdmin,
     year,
+    carryoverMaxDays: grp?.leave_carryover_max_days == null ? 0 : Number(grp.leave_carryover_max_days),
+    carryoverExpiryMonths: grp?.leave_carryover_expiry_months == null ? 3 : Number(grp.leave_carryover_expiry_months),
   };
 }
 

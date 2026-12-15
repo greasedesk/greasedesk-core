@@ -363,31 +363,31 @@ model Group {
 
   // Invoice number DISPLAY format (per-tenant). Rendered via lib/invoice-number.ts::formatInvoiceNumber.
   // FY-prefix is a format string, never a reset. Padding default 4 (Xero-style "0001").
-  invoice_prefix              String    @default("")
-  invoice_pad_width           Int       @default(4)
+  invoice_prefix                String    @default("")
+  invoice_pad_width             Int       @default(4)
   // Fiscal-year DISPLAY segment (e.g. INV-26-0042): 0 = off, 2 or 4 digits of the year the FY
   // started in. The counter underneath stays continuous — FY is formatting, never a reset.
-  invoice_fy_digits           Int       @default(0)
-  fy_start_month              Int       @default(4) // 1-12; UK default April
+  invoice_fy_digits             Int       @default(0)
+  fy_start_month                Int       @default(4) // 1-12; UK default April
   /// THE HISTORICAL-SALE BOUNDARY, DECLARED. "Every car sale from this date is invoiced through GreaseDesk;
   /// sales before it can be recorded as history." STAMPED with the day it is declared — never typed, so it
   /// can be neither a future date (the back door left open for months) nor a guess — and written once.
   /// It may later move EARLIER only, which narrows the door and can never reopen it (lib/stock-historical).
   /// NULL = not declared yet, and historical entry is refused until it is. The effective boundary is the
   /// EARLIER of this and the tenant's first invoiced car sale, so a sale invoiced first still closes the door.
-  car_sales_invoiced_from     DateTime? @db.Date
+  car_sales_invoiced_from       DateTime? @db.Date
   // Warranty-series prefix (comeback £0 invoices) — the filter key for the future comebacks tile.
-  invoice_warranty_prefix     String    @default("W")
+  invoice_warranty_prefix       String    @default("W")
   // Historical-series prefix. Deliberately distinct so a historical number can never be mistaken
   // for a VAT invoice number at a glance, in the list or on a document.
-  invoice_historical_prefix   String    @default("H")
-  invoice_vehicle_sale_prefix String    @default("VS")
-  invoice_credit_note_prefix  String    @default("CN")
+  invoice_historical_prefix     String    @default("H")
+  invoice_vehicle_sale_prefix   String    @default("VS")
+  invoice_credit_note_prefix    String    @default("CN")
   // "Sent with GreaseDesk" footer line in invoice EMAILS (never the PDF). Tiering policy later.
-  invoice_email_footer        Boolean   @default(true)
+  invoice_email_footer          Boolean   @default(true)
   // Bank-style clearance window (hours): mark-paid holds reversible + silent this long before the
   // cron confirms and sends the receipt. Flat window; working-day-aware is a banked refinement.
-  paid_confirm_window_hours   Int       @default(24)
+  paid_confirm_window_hours     Int       @default(24)
   // --- Invoicing tab settings (ADMIN; Settings → Invoicing) ---
   // WHERE GARAGE-FACING OPERATIONAL NOTIFICATIONS GO — "a customer accepted a quote", "an email
   // arrived". NOT billing (billing_email is an IDENTITY key: onboarding upserts by it and
@@ -395,43 +395,55 @@ model Group {
   // reply address (invoice_reply_to is what a customer sees and replies to). Three addresses,
   // three jobs. NULL = fall back through lib/ops-email to invoice_reply_to then billing_email, so
   // an existing tenant keeps exactly today's behaviour until someone sets this deliberately.
-  ops_email                   String?
-  invoice_reply_to            String? // business Reply-To on invoice emails (fallback: billing_email)
+  ops_email                     String?
+  invoice_reply_to              String? // business Reply-To on invoice emails (fallback: billing_email)
   /// Display name on the GreaseDesk-owned From line. A NARROWING of trading_name, not a peer:
   /// the fallback chain is `invoice_sender_name || trading_name || group_name`, so a garage that
   /// sets only a trading name gets it here too. Set this ONLY when the email From should differ
   /// from the trading name — otherwise three name fields is how a garage ends up with three names
   /// and no idea which appears where. NULL = use the trading name.
-  invoice_sender_name         String?
-  invoice_footer_text         String? // payment terms / footer block — multi-line, rendered on the document
-  invoice_bcc                 String? // garage-copy BCC (fallback: billing_email)
-  logo_r2_key                 String? // tenant logo in R2 ({group}/branding/…), top-centre of the PDF
+  invoice_sender_name           String?
+  invoice_footer_text           String? // payment terms / footer block — multi-line, rendered on the document
+  invoice_bcc                   String? // garage-copy BCC (fallback: billing_email)
+  logo_r2_key                   String? // tenant logo in R2 ({group}/branding/…), top-centre of the PDF
   // Per-tenant leave-type colour overrides (type→hex; defaults = Okabe–Ito in lib/leave-types;
   // admin-remappable for colour-blind accessibility). Read via resolveLeaveColours only.
-  leave_type_colours          Json?
+  leave_type_colours            Json?
+  // ── CARRY-OVER POLICY (admin-only, edited on the Roster beside the allowance) ────────────────
+  // max_days 0 = CARRY-OVER OFF, and that is the default: a tenant that has never configured this
+  // must not silently acquire a five-day policy. One column, two readings, no NULL — a refusal
+  // rather than a resolver.
+  leave_carryover_max_days      Decimal   @default(0) @db.Decimal(4, 1)
+  // The deadline as a COUNT OF MONTHS after the leave year ends, resolved by lib/leave-carryover
+  // to the last day of that month (so 3 = 31 March, and a leap February is right for free).
+  // fy_start_month is the precedent for storing a month rather than a date; a fixed "31 January"
+  // would need a rule for which January and would fall INSIDE the leave year once the banked
+  // configurable leave-year start lands. The resolved date is FROZEN onto each carry row.
+  leave_carryover_expiry_months Int       @default(3)
   /// Show cars whose quote has lapsed on the marketing board. An OFF SWITCH for something that is
   /// on, not an opt-in — the opposite polarity from Site.intake_prompt_*, deliberately: a lapsed
   /// quote is a lead every garage has, where a diagnostic scan is equipment some garages lack.
-  marketing_expired_quotes    Boolean   @default(true)
+  marketing_expired_quotes      Boolean   @default(true)
   /// How long a snooze lasts, in days. NULL = never set, so lib/marketing-lists::SNOOZE_DAYS
   /// applies — NOT "zero days" and not "30". Writing 30 here for everyone would make a deliberate
   /// choice of 30 indistinguishable from nobody having been asked, for ever.
-  marketing_snooze_days       Int?
+  marketing_snooze_days         Int?
   /// Days BEFORE expiry at which a live quote moves from Warm to Hot. NULL = only on expiry, which
   /// is a real answer rather than a stand-in for 0: it says "we never want it early".
-  marketing_quote_hot_days    Int?
-  status_colours              Json? // diary job-status band → curated-palette hex (lib/status-colours); null keys fall back to defaults. One palette per tenant (a mechanic moving sites shouldn't relearn colours).
+  marketing_quote_hot_days      Int?
+  status_colours                Json? // diary job-status band → curated-palette hex (lib/status-colours); null keys fall back to defaults. One palette per tenant (a mechanic moving sites shouldn't relearn colours).
   // Tax LABEL only (admin-typed: VAT/GST/Sales Tax…) — never derived from country; rate stays in Company Details.
-  tax_label                   String    @default("VAT")
-  phone                       String? // company-level contact number — the FALLBACK when a site has none (customer-facing escape hatch)
-  whatsapp                    String? // company-level WhatsApp, stored E.164 DIGITS (447700900123). INDEPENDENT of phone — a garage may run WhatsApp on a different number, or not at all.
-  billing_email               String    @unique
-  is_franchise_grp            Boolean   @default(false)
-  created_at                  DateTime  @default(now())
+  tax_label                     String    @default("VAT")
+  phone                         String? // company-level contact number — the FALLBACK when a site has none (customer-facing escape hatch)
+  whatsapp                      String? // company-level WhatsApp, stored E.164 DIGITS (447700900123). INDEPENDENT of phone — a garage may run WhatsApp on a different number, or not at all.
+  billing_email                 String    @unique
+  is_franchise_grp              Boolean   @default(false)
+  created_at                    DateTime  @default(now())
 
   // Human-facing, immutable account reference (GB-GD<n>), auto-assigned from a Postgres
   // sequence via a column default (atomic / collision-safe). Never updated by any API.
   /**
+   * /**
    * /**
    * /**
    * /**
@@ -629,6 +641,7 @@ model Group {
   catalogue_set_members   CatalogueSetMember[]
   service_tiers           ServiceTier[]
   leaveRecords            LeaveRecord[]
+  leaveCarryOvers         LeaveCarryOver[]
   publicHolidays          PublicHoliday[]
   employmentEvents        EmploymentEvent[]
   contactPreferenceEvents ContactPreferenceEvent[]
@@ -4525,6 +4538,7 @@ model CostPerson {
   user             User?             @relation(fields: [user_id], references: [id], onDelete: SetNull)
   allocations      CostAllocation[]
   leave            LeaveRecord[]
+  carryOvers       LeaveCarryOver[]
   employmentEvents EmploymentEvent[]
 
   @@index([group_id])
@@ -4576,6 +4590,58 @@ model LeaveRecord {
   @@unique([cost_person_id, date]) // one row per person-day (no double-subtraction)
   @@index([leave_batch_id])
   @@index([group_id, site_id, date])
+}
+
+/// UNUSED LEAVE CARRIED FROM ONE LEAVE YEAR INTO THE NEXT. One row per person per source year —
+/// the unique below IS the idempotency answer, not a check some second code path can miss.
+///
+/// NOT A LeaveRecord, and this is the whole design. getAvailableHours reads leave rows type-blind,
+/// so expressing a carried balance as leave would cut the utilisation denominator and the workshop
+/// target with nothing failing. This is allowance accounting; capacity never sees it.
+///
+/// THREE COLUMNS ARE FROZEN AT CARRY TIME — source_balance, cap_applied and expires_on. The first
+/// two are the evidence (what they had, what the policy allowed); the third is what the person was
+/// TOLD, and an admin shortening the tenant deadline afterwards must not move it. Nothing here is
+/// recomputed from current settings on read.
+model LeaveCarryOver {
+  id              String    @id @default(uuid())
+  group_id        String
+  cost_person_id  String
+  /// The leave year the days came OUT of. They are available in from_year + 1.
+  from_year       Int
+  /// What was actually carried, after the cap or the override.
+  days            Decimal   @db.Decimal(4, 1)
+  /// Unused entitlement when it ran. The preview compares this against the balance as it now
+  /// stands and REPORTS a mismatch when last year's leave has since been edited — it never
+  /// auto-adjusts, because which figure is right is the admin's call, not the system's.
+  source_balance  Decimal   @db.Decimal(4, 1)
+  /// The tenant maximum in force that day. Survives an override: the exception is recorded, the
+  /// policy it departed from is not erased.
+  cap_applied     Decimal   @db.Decimal(4, 1)
+  /// Resolved from expiry_months at carry time and then immutable. Leave dated on or before this
+  /// day consumes carried days; leave after it cannot.
+  expires_on      DateTime  @db.Date
+  /// Set exactly when an admin carried more than the cap allowed — sickness or family leave that
+  /// could not be taken. The reason is MANDATORY and non-blank for an override: unlike the
+  /// optional free-text on EmploymentEvent `ended`, this one documents a departure from a stated
+  /// policy and may be the only record of why one person got ten days where policy says five.
+  override_days   Decimal?  @db.Decimal(4, 1)
+  override_reason String?
+  created_by      String?
+  created_at      DateTime  @default(now())
+  /// The lapse. DERIVED for the screen the instant the deadline passes, and STAMPED here by the
+  /// sweep for the permanent record — the gate asserts the two agree, because two values for one
+  /// fact is a defect waiting on a cron failure. Nothing is deleted: `days` stays beside these, so
+  /// the employee's history reads "5 carried, 2 used, 3 lapsed".
+  lapsed_at       DateTime?
+  lapsed_days     Decimal?  @db.Decimal(4, 1)
+
+  group       Group      @relation(fields: [group_id], references: [id], onDelete: Cascade)
+  cost_person CostPerson @relation(fields: [cost_person_id], references: [id], onDelete: Cascade)
+
+  @@unique([cost_person_id, from_year])
+  @@index([group_id, from_year])
+  @@index([expires_on, lapsed_at])
 }
 
 // Manual public-holiday list (v1 — auto-derive from Site.locale banked). Group-scoped;

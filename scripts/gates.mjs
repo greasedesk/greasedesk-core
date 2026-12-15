@@ -242,6 +242,7 @@ const TIERS = {
     'historical-sale-gate',
     'dev-restart-gate',
     'diary-drag-gate',
+    'leave-carryover-gate',
     'jobcard-search-gate',
     'stock-fillable-gate',
     'ownership-edge-gate',

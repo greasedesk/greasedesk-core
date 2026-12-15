@@ -21,18 +21,201 @@ import { withI18n } from '@/lib/gssp-i18n';
 import { LEAVE_TYPES, DEFAULT_LEAVE_COLOURS, LeaveTypeKey } from '@/lib/leave-types';
 
 type LeaveRow = { id: string; date: string; hours: number | null; type: string; status: string; siteId: string; batchId: string | null };
+type Carryover = {
+  fromYear: number; days: number; used: number; remaining: number; expiresOn: string;
+  lapsedDays: number | null; stampedDays: number | null; overrideDays: number | null; overrideReason: string | null;
+};
 type Person = {
   id: string; name: string; role: string | null; isChargeable: boolean; contractedHoursPerDay: number | null;
-  allowanceDays: number | null; takenDays: number; balanceDays: number | null;
+  allowanceDays: number | null; takenDays: number; entitlementTakenDays: number; balanceDays: number | null;
+  carryover: Carryover | null;
   homeSiteId: string | null; alsoAtSiteIds: string[]; isSelf: boolean; editable: boolean; leave: LeaveRow[];
 };
-type Roster = { people: Person[]; sites: Array<{ id: string; name: string }>; canWrite: boolean; canEditAllowance: boolean; year: number; colours?: Record<string, string> };
+type Roster = { people: Person[]; sites: Array<{ id: string; name: string }>; canWrite: boolean; canEditAllowance: boolean; year: number; carryoverMaxDays: number; carryoverExpiryMonths: number; colours?: Record<string, string> };
+type PreviewPerson = {
+  costPersonId: string; name: string; allowanceDays: number | null; takenDays: number; balanceDays: number | null;
+  days: number; cappedBy: 'tenantMaximum' | 'override' | null; refusal: string | null;
+  alreadyCarried: { days: number; expiresOn: string; overrideDays: number | null } | null;
+  mismatch: { frozen: number; current: number } | null;
+};
+type Preview = { fromYear: number; maxDays: number; expiryMonths: number; expiresOn: string; applicable: boolean; people: PreviewPerson[] };
 type Holiday = { id: string; date: string; label: string; siteId: string | null };
 type SaveResult = { booked?: string[]; skipped?: Array<{ date: string; reason: string }> };
 
 const inputCls = 'p-2 bg-surface border border-line rounded-lg text-ink text-sm focus:ring-accent focus:border-accent';
 const btnCls = 'text-sm rounded-lg px-3 py-2 bg-surface-muted border border-line text-ink disabled:opacity-50';
 const fmtDay = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+/** The deadline in full — "31 March 2027", never "31 Mar". It is a date people plan a holiday around. */
+const fmtDeadline = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+
+/**
+ * THE CARRIED BALANCE, ON ITS OWN LINE. Separate from the entitlement deliberately: a merged
+ * "days left" cannot say that three of them die on 31 March, which is the only thing about a
+ * carried balance a person actually needs to know in time to act on it.
+ *
+ * Three states, three sentences. Lapsed reads in the past tense and drops the "+", because those
+ * days are gone and a leading plus would read as credit.
+ */
+function CarryoverLine({ c, t }: { c: Carryover; t: any }) {
+  const lapsed = c.lapsedDays != null && c.lapsedDays > 0;
+  const text = lapsed
+    ? t('carryover.lineLapsed', { days: c.days, fromYear: c.fromYear, used: c.used, lapsed: c.lapsedDays, date: fmtDeadline(c.expiresOn) })
+    : c.used > 0
+      ? t('carryover.lineUsed', { days: c.days, fromYear: c.fromYear, used: c.used, remaining: c.remaining, date: fmtDeadline(c.expiresOn) })
+      : t('carryover.line', { days: c.days, fromYear: c.fromYear, date: fmtDeadline(c.expiresOn) });
+  return (
+    <span data-testid="carryover-line" className={`basis-full text-xs tabular-nums ${lapsed ? 'text-muted' : 'text-accent'}`}>
+      {text}
+    </span>
+  );
+}
+
+/**
+ * THE ADMIN CARRY-OVER PANEL: the policy, then a preview, then the action — in that order on
+ * purpose. Nothing here commits until "Carry over" is pressed, and the preview is the same read the
+ * apply performs, so the figure on screen is the figure written.
+ */
+function CarryoverPanel({ year, t, onApplied }: { year: number; t: any; onApplied: () => void }) {
+  const fromYear = year - 1;
+  const [pv, setPv] = useState<Preview | null>(null);
+  const [max, setMax] = useState('');
+  const [months, setMonths] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState('');
+
+  const load = useCallback(async () => {
+    try {
+      const r = await fetch(`/api/leave-carryover?fromYear=${fromYear}`, { cache: 'no-store' });
+      const d = await r.json();
+      if (r.ok) { setPv(d); setMax(String(d.maxDays)); setMonths(String(d.expiryMonths)); }
+    } catch { /* the note below carries any failure the user can act on */ }
+  }, [fromYear]);
+  useEffect(() => { load(); }, [load]);
+
+  const saveSettings = async () => {
+    setBusy(true);
+    try {
+      const r = await fetch('/api/leave-settings', {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ maxDays: Number(max), expiryMonths: Number(months) }),
+      });
+      const d = await r.json();
+      setNote(r.ok ? t('carryover.saved') : (d?.message || t('carryover.error')));
+      if (r.ok) await load();
+    } finally { setBusy(false); }
+  };
+
+  const apply = async (costPersonId?: string) => {
+    setBusy(true);
+    try {
+      const r = await fetch('/api/leave-carryover', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fromYear, ...(costPersonId ? { costPersonId } : {}) }),
+      });
+      const d = await r.json();
+      setNote(d?.message || '');
+      if (r.ok) { await load(); onApplied(); }
+    } finally { setBusy(false); }
+  };
+
+  const correct = async (p: PreviewPerson) => {
+    const days = window.prompt(t('carryover.colCarries'), String(p.days));
+    if (days == null) return;
+    const reason = window.prompt(t('carryover.correctReason'), '');
+    if (reason == null || !reason.trim()) return;
+    setBusy(true);
+    try {
+      const r = await fetch('/api/leave-carryover', {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fromYear, costPersonId: p.costPersonId, days: Number(days), reason }),
+      });
+      const d = await r.json();
+      setNote(d?.message || '');
+      if (r.ok) { await load(); onApplied(); }
+    } finally { setBusy(false); }
+  };
+
+  const eligible = (pv?.people || []).filter((p) => !p.alreadyCarried && !p.refusal && p.days > 0);
+
+  return (
+    <div className="space-y-4" data-testid="carryover-panel">
+      <div className="bg-surface border border-line rounded-xl p-4">
+        <h2 className="text-sm font-semibold text-ink mb-3">{t('carryover.settingsTitle')}</h2>
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="text-xs text-muted">
+            <span className="block mb-1">{t('carryover.maxDays')}</span>
+            <input data-testid="carryover-max" value={max} onChange={(e) => setMax(e.target.value)} inputMode="decimal" className={`${inputCls} w-28`} />
+          </label>
+          <label className="text-xs text-muted">
+            <span className="block mb-1">{t('carryover.expiryMonths')}</span>
+            <input data-testid="carryover-months" value={months} onChange={(e) => setMonths(e.target.value)} inputMode="numeric" className={`${inputCls} w-28`} />
+          </label>
+          <button onClick={saveSettings} disabled={busy} className={btnCls} data-testid="carryover-save">{t('carryover.save')}</button>
+        </div>
+        <p className="text-xs text-muted mt-2">{t('carryover.maxDaysHint')}</p>
+        {pv && Number(pv.maxDays) > 0 && (
+          <p className="text-xs text-muted mt-1" data-testid="carryover-deadline">
+            {t('carryover.deadlineIs', { fromYear, date: fmtDeadline(pv.expiresOn) })}
+          </p>
+        )}
+        {pv && !(Number(pv.maxDays) > 0) && <p className="text-xs text-muted mt-1">{t('carryover.off')}</p>}
+      </div>
+
+      {note && <div className="p-2 rounded-lg text-sm bg-surface-muted border border-line text-ink">{note}</div>}
+
+      <div className="bg-surface border border-line rounded-xl p-4">
+        <div className="flex flex-wrap items-center gap-3 mb-3">
+          <h2 className="text-sm font-semibold text-ink">{t('carryover.previewTitle', { fromYear, toYear: year })}</h2>
+          <button onClick={() => apply()} disabled={busy || !pv?.applicable || eligible.length === 0}
+            className="ml-auto text-sm rounded-lg px-3 py-2 bg-accent text-white border border-accent disabled:opacity-50"
+            data-testid="carryover-apply-all">{t('carryover.applyAll')}</button>
+        </div>
+        {pv && !pv.applicable && (
+          <p className="text-sm text-warn mb-3" data-testid="carryover-not-ended">
+            {t('carryover.notEnded', { fromYear, toYear: year })}
+          </p>
+        )}
+        {!pv && <p className="text-sm text-muted">{t('loading')}</p>}
+        {pv && (
+          <table className="w-full text-sm">
+            <thead><tr className="text-xs text-muted text-left">
+              <th className="py-1">{t('carryover.colPerson')}</th>
+              <th className="py-1 text-right">{t('carryover.colUnused')}</th>
+              <th className="py-1 text-right">{t('carryover.colCarries')}</th>
+              <th />
+            </tr></thead>
+            <tbody>
+              {pv.people.map((p) => (
+                <tr key={p.costPersonId} className="border-t border-line/40" data-testid={`carryover-row-${p.costPersonId}`}>
+                  <td className="py-1.5 text-ink">
+                    {p.name}
+                    {p.mismatch && (
+                      <span className="block text-xs text-warn" data-testid="carryover-mismatch">
+                        {t('carryover.mismatch', { fromYear, frozen: p.mismatch.frozen, current: p.mismatch.current })}
+                      </span>
+                    )}
+                  </td>
+                  <td className="py-1.5 text-right tabular-nums text-muted">{p.balanceDays ?? '—'}</td>
+                  <td className="py-1.5 text-right tabular-nums text-ink">
+                    {p.refusal ? <span className="text-xs text-muted">{t(`carryover.refusal.${p.refusal}`)}</span> : p.days}
+                    {p.cappedBy === 'tenantMaximum' && !p.refusal && <span className="block text-xs text-muted">{t('carryover.cappedByMax')}</span>}
+                    {p.alreadyCarried && <span className="block text-xs text-muted">{t('carryover.alreadyCarried')}</span>}
+                  </td>
+                  <td className="py-1.5 text-right">
+                    {p.alreadyCarried
+                      ? <button onClick={() => correct(p)} disabled={busy} className="text-xs text-accent underline disabled:opacity-40">{t('carryover.correct')}</button>
+                      : (!p.refusal && p.days > 0 && pv.applicable &&
+                        <button onClick={() => apply(p.costPersonId)} disabled={busy} className="text-xs text-accent underline disabled:opacity-40">{t('carryover.apply')}</button>)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
+}
 
 // A booking = the rows sharing a batch id (legacy null-batch rows stand alone).
 type Booking = { batchId: string | null; rowId: string; dates: string[]; hours: number | null; type: string; status: string };
@@ -148,7 +331,7 @@ function AllowanceEditor({ personId, initial, t, onSaved }: { personId: string; 
 
 export default function RosterPage() {
   const { t } = useTranslation('roster');
-  const [tab, setTab] = useState<'leave' | 'holidays' | 'colours'>('leave');
+  const [tab, setTab] = useState<'leave' | 'holidays' | 'carryover' | 'colours'>('leave');
   const [year, setYear] = useState(new Date().getUTCFullYear());
   const [roster, setRoster] = useState<Roster | null>(null);
   const [holidays, setHolidays] = useState<Holiday[] | null>(null);
@@ -246,7 +429,7 @@ export default function RosterPage() {
           </div>
         </div>
         <div className="flex gap-1.5 mb-4">
-          {([...(['leave', 'holidays'] as const), ...(roster?.canEditAllowance ? (['colours'] as const) : [])]).map((k) => (
+          {([...(['leave', 'holidays'] as const), ...(roster?.canEditAllowance ? (['carryover', 'colours'] as const) : [])]).map((k) => (
             <button key={k} onClick={() => setTab(k)} className={`text-sm rounded-lg px-3 py-2 border ${tab === k ? 'bg-accent text-white border-accent font-semibold' : 'bg-surface text-ink border-line hover:bg-surface-muted'}`}>{t(`tab.${k}`)}</button>
           ))}
         </div>
@@ -267,8 +450,9 @@ export default function RosterPage() {
                     {p.role && <span className="text-xs text-muted">{p.role}</span>}
                     {p.alsoAtSiteIds.length > 0 && <span className="text-xs text-muted italic">{t('alsoAt', { sites: p.alsoAtSiteIds.map(siteName).join(', ') })}</span>}
                     <span className="ml-auto text-sm tabular-nums text-ink">
-                      {t('summaryLine', { allowance: p.allowanceDays ?? '—', taken: p.takenDays, balance: p.balanceDays ?? '—' })}
+                      {t('summaryLine', { allowance: p.allowanceDays ?? '—', taken: p.entitlementTakenDays, balance: p.balanceDays ?? '—' })}
                     </span>
+                    {p.carryover && <CarryoverLine c={p.carryover} t={t} />}
                   </summary>
                   <div className="px-3 pb-3 border-t border-line/60">
                     {roster.canEditAllowance && (
@@ -302,6 +486,10 @@ export default function RosterPage() {
             </div>
           </div>
         ))}
+
+        {tab === 'carryover' && roster?.canEditAllowance && (
+          <CarryoverPanel year={year} t={t} onApplied={() => refresh()} />
+        )}
 
         {tab === 'colours' && roster?.canEditAllowance && (
           <ColoursPanel colours={roster.colours ?? DEFAULT_LEAVE_COLOURS} t={t} onSaved={() => load()} />

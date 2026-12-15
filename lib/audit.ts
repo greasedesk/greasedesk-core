@@ -48,6 +48,11 @@ export type AuditAction =
   // snooze holds. Its own action because it changes what a WHOLE BOARD shows, and the next person
   // wondering why a stack emptied should find the answer rather than infer it.
   | 'settings.marketing'
+  | 'settings.leave'              // the tenant's carry-over policy: maximum days + expiry months
+  | 'leave.carried_over'          // unused leave moved into the next leave year (one row per person)
+  | 'leave.carryover_overridden'  // ADMIN carried MORE than the cap — reason mandatory, in the diff
+  | 'leave.carryover_corrected'   // a carried figure changed after the fact; diff carries from/to/reason
+  | 'leave.carryover_lapsed'      // the deadline passed with days unused (system actor, the sweep)
   | 'intake.diag_scan'
   | 'intake.diag_scan_cleared'
   | 'vehicle.mot_refresh'

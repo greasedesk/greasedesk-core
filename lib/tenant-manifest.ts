@@ -159,6 +159,7 @@ export const TENANT_MANIFEST: Readonly<Record<string, Entry>> = {
   CostPerson: TENANT(),
   EmploymentEvent: TENANT(),
   LeaveRecord: TENANT(),
+  LeaveCarryOver: TENANT(),
 
   // ── THE PRICE LIST ────────────────────────────────────────────────────────────────────────────
   CatalogueItem: TENANT(),

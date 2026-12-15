@@ -4,7 +4,8 @@
   "tab": {
     "leave": "Leave",
     "holidays": "Bank holidays",
-    "colours": "Colours"
+    "colours": "Colours",
+    "carryover": "Carry-over"
   },
   "unassigned": "No location set",
   "alsoAt": "also at {{sites}}",
@@ -68,5 +69,39 @@
     "save": "Save colours",
     "reset": "Reset to defaults",
     "error": "Could not save the colours."
+  },
+  "carryover": {
+    "line": "+{{days}} carried over from {{fromYear}} — use by {{date}}",
+    "lineUsed": "+{{days}} carried over from {{fromYear}} — {{used}} used, {{remaining}} left, use by {{date}}",
+    "lineLapsed": "{{days}} carried over from {{fromYear}} — {{used}} used, {{lapsed}} lapsed on {{date}}",
+    "settingsTitle": "Carry-over",
+    "maxDays": "Most that can be carried over (days)",
+    "maxDaysHint": "0 switches carry-over off.",
+    "expiryMonths": "Must be used within (months after the leave year ends)",
+    "deadlineIs": "Carried leave from {{fromYear}} must be used by {{date}}.",
+    "off": "Carry-over is off. Set a maximum above to allow it.",
+    "save": "Save",
+    "saved": "Carry-over settings saved.",
+    "error": "Could not save the carry-over settings.",
+    "previewTitle": "Carry {{fromYear}} into {{toYear}}",
+    "preview": "Preview",
+    "apply": "Carry over",
+    "applyAll": "Carry over everyone",
+    "notEnded": "The {{fromYear}} leave year has not ended — you can preview it, but nothing can be carried until {{toYear}} begins.",
+    "colPerson": "Person",
+    "colUnused": "Unused",
+    "colCarries": "Carries",
+    "alreadyCarried": "already carried",
+    "cappedByMax": "capped at the maximum",
+    "cappedByOverride": "override",
+    "mismatch": "{{fromYear}} leave changed since this was carried: {{frozen}} unused then, {{current}} now.",
+    "correct": "Correct",
+    "correctReason": "Why is this changing?",
+    "refusal": {
+      "carryoverDisabled": "carry-over is off",
+      "noAllowance": "no allowance set",
+      "leftBeforeYear": "left before the new leave year",
+      "nothingUnused": "nothing unused"
+    }
   }
 }
