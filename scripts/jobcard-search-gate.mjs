@@ -68,6 +68,11 @@ const P = {
   vinTypedOIQ: 'ZZSRCHOAIBOC2D3E4',   // the same VIN as somebody types it: O→0, I→1
   vinTail: '0C2D3E4',                 // last seven
   vinTailTypedO: 'OC2D3E4',           // …as typed
+  // The VIN floor's subject and its control. D3 sits in the VIN and in NEITHER the plate nor the
+  // name, and its one digit is below the phone floor, so it can only ever have matched on the VIN
+  // axis. 19 is the mirror: in both plates, in no VIN. Each isolates the axis it is asked about.
+  vinTwo: 'D3',
+  vinFour: '2D3E',
   owner: 'Okonkwo Search Fixture',
   phoneRaw: '07700 900411',           // stored as the operator typed it
   e164: '447700900411',
@@ -157,6 +162,15 @@ try {
   check('  …and in a partial too', m(P.vinTailTypedO));
   check('a card with no VIN cannot match on one',
     m('A1B0C2', row({ vinNormalized: null })) === false);
+
+  // THE VIN FLOOR, AND THE THING IT MUST NOT DO — the same shape as the phone floor above. Four is
+  // the length at which a fragment is a fragment of something; two characters of a 17-character
+  // string is a letter pair that occurs in a great many of them.
+  check('two characters of the VIN do not fire the VIN axis', m(P.vinTwo) === false,
+    `${P.vinTwo} — in the VIN, in neither the plate nor the name`);
+  check('  …but a two-character registration fragment still matches', m('19'),
+    'paired with the clause above: 19 is in the plate and in no VIN — the floor gates the VIN axis, never the box');
+  check('four characters of the VIN do', m(P.vinFour), P.vinFour);
 
   // ── 4. THE TRAP: THE MAP MUST NOT REACH THE REGISTRATION ─────────────────────────────────────
   console.log('\n— O is a letter on a number plate —');
@@ -275,6 +289,16 @@ try {
   check('  …its last seven with an O for the 0', onlyP(t7), t7.join(', ') || 'no rows');
   const t8 = await typed(P.vinTypedOIQ);
   check('  …and the whole thing with O and I where it holds 0 and 1', onlyP(t8), t8.join(', ') || 'no rows');
+
+  const t8b = await typed(P.vinTwo);
+  check('  …while two characters of it leave no rows at all', t8b.length === 0,
+    `${t8b.length} row(s): ${t8b.join(', ') || 'none'}`);
+  const t8c = await typed('19');
+  check('  …and two characters of a registration still find their cards',
+    t8c.length === 2 && t8c.includes(P.reg) && t8c.includes(O.reg),
+    `${t8c.join(', ') || 'no rows'} — both plates carry 19, no VIN does; paired with the clause above`);
+  const t8d = await typed(P.vinFour);
+  check('  …four characters of the VIN still find the car', onlyP(t8d), t8d.join(', ') || 'no rows');
 
   const t9 = await typed(O.reg);
   check('a registration with a literal O finds its own card on the page', onlyO(t9), t9.join(', ') || 'no rows');

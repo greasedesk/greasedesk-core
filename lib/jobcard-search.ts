@@ -60,6 +60,19 @@ export type SearchableCard = {
  */
 export const PHONE_MIN_DIGITS = 4;
 
+/**
+ * And below this many VIN characters the VIN axis does not fire. Same reason, different unit: a VIN
+ * is 17 characters, so a two-character fragment is a letter pair that occurs in a great many of
+ * them, and over a whole site's cards that is a listing rather than a search. Counted on the NEEDLE
+ * — after stripping and the O/I/Q map — because `A-B` is three characters typed and two of VIN.
+ *
+ * A sibling of PHONE_MIN_DIGITS rather than the same constant: they happen to agree at four, but
+ * they are floors on different alphabets and a future reason to move one is not a reason to move
+ * the other. Registration, name and invoice number stay ungated — "SRA" and "19" must still find
+ * their plates, which is the pair of clauses in jobcard-search-gate that keeps this honest.
+ */
+export const VIN_MIN_CHARS = 4;
+
 const digitsOnly = (s: string | null | undefined): string => (s ?? '').replace(/\D/g, '');
 
 /**
@@ -135,7 +148,7 @@ export function matchesCard(card: SearchableCard, query: string, dialCode = '44'
   // lower-case and two space-bearing raw values for free.
   if (card.vinNormalized) {
     const needle = vinNeedle(raw);
-    if (needle && card.vinNormalized.includes(needle)) return true;
+    if (needle.length >= VIN_MIN_CHARS && card.vinNormalized.includes(needle)) return true;
   }
 
   return false;
