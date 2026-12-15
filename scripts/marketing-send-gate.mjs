@@ -11,7 +11,7 @@
  * Fixtures on ZZ Gate Garage only. Never TMBS.
  */
 import './_gate-preflight.mjs';
-const { gatePrisma, explainIfClientStale, serverReady, describeError, gateOrigin } = await import('./_gate-preflight.mjs');
+const { gatePrisma, explainIfClientStale, serverReady, describeError, gateOrigin, declineToRun } = await import('./_gate-preflight.mjs');
 import './_ts.mjs';
 const { keyRegex } = await import('../lib/anchored-match.ts');
 const { chromium } = await import('/Users/hugh/Developer/greasedesk-core/node_modules/playwright-core/index.mjs');
@@ -37,6 +37,21 @@ const D = (name) => ({ garageName: name, garagePhone: '01454 412000', customerNa
 let fix = null, browser = null;
 
 try {
+  // ── THE CROSS-TENANT SUBJECT IS READ FIRST, AND ITS ABSENCE IS A DECLINE ──────────────────────
+  // Section 5 posts another garage's vehicle id and requires a 404. On a gate database holding only
+  // ZZ cars this findFirst returns null and `other.id` threw a TypeError, which the runner reported
+  // as a marketing-send failure. It is not one: the tenant-scope clause had no second tenant to be
+  // scoped against, so it was never tested.
+  //
+  // Read HERE rather than where it is used, because declineToRun calls process.exit and a pending
+  // `finally` does not run — a decline taken mid-run would leave this gate's customer, vehicle and
+  // ownership edge on ZZ.
+  const other = await prisma.vehicle.findFirst({ where: { group_id: { not: ZZ } }, select: { id: true } });
+  if (!other) {
+    declineToRun('this gate needs a vehicle on a tenant OTHER than ZZ to prove the send endpoint 404s on '
+      + 'it, and this database holds none, so tenant scope cannot be tested.');
+  }
+
   // ── 1. TWO VARIANTS, BECAUSE AN EXPIRED CAR IS OFF THE ROAD ──────────────────────────────────
   console.log('\n— the words —');
   const due = S.smsText(T.NOTIFICATION_TEMPLATES.mot_due.sms(D(LONGEST)).text);
@@ -204,7 +219,6 @@ try {
 
   console.log('\n— whose car, and what may be sent —');
   check('no channel is a 400', (await post({ vehicleId: veh.id, channels: [] })).status === 400);
-  const other = await prisma.vehicle.findFirst({ where: { group_id: { not: ZZ } }, select: { id: true } });
   check('another garage’s car is a 404', (await post({ vehicleId: other.id, channels: ['sms'] })).status === 404);
   await prisma.vehicle.update({ where: { id: veh.id }, data: { mot_expiry: null } });
   const noDate = await post({ vehicleId: veh.id, channels: ['sms'] });

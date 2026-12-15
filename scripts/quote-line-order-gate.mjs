@@ -84,6 +84,25 @@ const L = (n) => `QLO line ${n} of five`;
 try {
   const stale = await prisma.vehicle.count({ where: { group_id: ZZ, registration: REG } });
   if (stale) declineToRun(`REFUSING: ${stale} fixture vehicle(s) from a previous run still present`);
+
+  // ── THE CROSS-TENANT SUBJECT IS READ FIRST, AND ITS ABSENCE IS A DECLINE ──────────────────────
+  // Section 6 sends a job-card line id belonging to ANOTHER tenant and requires the write to refuse
+  // and that line to be untouched. On a gate database that has no card on that tenant this findFirst
+  // returns null and `tmbsLine.id` threw a TypeError, which the runner reported as a quote-line-order
+  // failure. It is not one: there was no foreign line for the scope clause to be scoped against.
+  //
+  // Read HERE rather than where it is used, because declineToRun calls process.exit — which runs
+  // neither a pending `finally` nor an onTeardown sweep (those fire on SIGTERM/SIGINT only) — so a
+  // decline taken mid-run would leave five cards, two invoices and a vehicle behind on ZZ, and the
+  // staleness check above would then refuse every later run.
+  const tmbsLine = await prisma.jobCardItem.findFirst({
+    where: { job_card: { group_id: '854d38e7-6dd4-4836-af61-a0d169639a78' } },
+    select: { id: true, description: true, unit_price: true } });
+  if (!tmbsLine) {
+    declineToRun('this gate needs a job-card line on a tenant OTHER than ZZ to send as a foreign id, and this '
+      + 'database holds none, so the cross-tenant refusal cannot be tested.');
+  }
+
   const site = await zzSite(prisma);
   const cust = await prisma.customer.create({ data: { group_id: ZZ, name: CUST }, select: { id: true } });
   const veh = await prisma.vehicle.create({ data: { group_id: ZZ, registration: REG,
@@ -388,9 +407,6 @@ try {
   // CROSS-TENANT, read-only: a TMBS line id is SENT, never written to. The write is scoped to the
   // ZZ card in the body, so a permissive implementation cannot reach TMBS — asserted below rather
   // than assumed, because "it cannot" is the sort of claim that expires.
-  const tmbsLine = await prisma.jobCardItem.findFirst({
-    where: { job_card: { group_id: '854d38e7-6dd4-4836-af61-a0d169639a78' } },
-    select: { id: true, description: true, unit_price: true } });
   const foreign = await saveId([{ ...idLines[0], id: tmbsLine.id }]);
   check('an id from another TENANT is refused', foreign.status === 400 || foreign.status === 409 || foreign.status === 404,
     `${foreign.status} ${foreign.body?.code ?? ''}`);

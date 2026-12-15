@@ -23,7 +23,7 @@
  * Fixtures on ZZ Gate Garage only. Never TMBS.
  */
 import './_gate-preflight.mjs';
-const { gatePrisma, explainIfClientStale, serverReady, describeError, gateOrigin } = await import('./_gate-preflight.mjs');
+const { gatePrisma, explainIfClientStale, serverReady, describeError, gateOrigin, declineToRun } = await import('./_gate-preflight.mjs');
 import './_ts.mjs';
 const { chromium } = await import('/Users/hugh/Developer/greasedesk-core/node_modules/playwright-core/index.mjs');
 const { readFileSync } = await import('node:fs');
@@ -42,6 +42,21 @@ const prose = (t) => t.replace(/^\s*\*\s?/gm, ' ').replace(/\s+/g, ' ');
 let fix = null, browser = null;
 
 try {
+  // ── THE CROSS-TENANT SUBJECT IS READ FIRST, AND ITS ABSENCE IS A DECLINE ──────────────────────
+  // Section 5 posts another garage's vehicle id and requires a 404, then compares that row byte for
+  // byte afterwards. On a gate database holding only ZZ cars this findFirst returns null and
+  // `other.id` threw a TypeError, which the runner reported as an mot-refresh failure. It is not
+  // one: there was no second tenant for the scope clause to be scoped against.
+  //
+  // Read HERE rather than where it is used, because declineToRun calls process.exit and a pending
+  // `finally` does not run — a decline taken mid-run would leave this gate's fixture cars on ZZ.
+  const other = await prisma.vehicle.findFirst({ where: { group_id: { not: ZZ } },
+    select: { id: true, mot_checked_at: true, mot_expiry: true } });
+  if (!other) {
+    declineToRun('this gate needs a vehicle on a tenant OTHER than ZZ to prove the refresh endpoint 404s on '
+      + 'it and writes nothing to it, and this database holds none, so tenant scope cannot be tested.');
+  }
+
   // ── 1. THE THREE SENTENCES ───────────────────────────────────────────────────────────────────
   console.log('\n— three outcomes, and the third is why this exists —');
   const renewed = R.refreshOutcome({ answered: true, heldBefore: '2026-07-22', heldAfter: '2027-07-25', stillDue: false });
@@ -267,8 +282,6 @@ try {
   // A REAL car from another tenant. READ-ONLY on this path — the 404 precedes every write — so the
   // live row is safe to name. Captured before and compared after rather than asserted to be null:
   // "it is null" would pass on a column nothing has ever written, which is not the claim.
-  const other = await prisma.vehicle.findFirst({ where: { group_id: { not: ZZ } },
-    select: { id: true, mot_checked_at: true, mot_expiry: true } });
   const foreign = await post({ vehicleId: other.id });
   check('another garage’s car is a 404, not a 403', foreign.status === 404,
     'tenant scope in the where clause, not a check afterwards');

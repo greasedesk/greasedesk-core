@@ -67,6 +67,22 @@ let browser = null;
 try {
   const stale = await prisma.providerConnection.count({ where: { group_id: ZZ } });
   if (stale) declineToRun(`REFUSING: ZZ already has ${stale} ProviderConnection row(s)`);
+
+  // ── THE SUBJECT IS READ BEFORE ANY FIXTURE IS MADE, AND ITS ABSENCE IS A DECLINE ──────────────
+  // INV is a standing ZZ invoice named by id. On a gate database that has not been seeded there is
+  // no such row, buildInvoiceDoc returns null, and `doc.vatRegistered` threw a TypeError that read
+  // as a consent-bar defect. It is not one — there was nothing to measure the bar against.
+  //
+  // The read sits ABOVE the ProviderConnection create ON PURPOSE: declineToRun calls process.exit,
+  // which does not run a pending `finally`, so a decline taken after the create would leave the
+  // connection behind — and the staleness check above then refuses every later run for good.
+  const doc = await buildInvoiceDoc(INV, ZZ);
+  const inv = await prisma.invoice.findUnique({ where: { id: INV }, select: { amount_paid_pennies: true } });
+  if (!doc || !inv) {
+    declineToRun(`the standing ZZ invoice ${INV} this gate measures the consent bar against is not on this `
+      + 'database, so there is no pay page to render and nothing to measure.');
+  }
+
   connId = (await prisma.providerConnection.create({
     data: {
       group_id: ZZ, provider: 'stripe', external_id: 'acct_gatefixture', livemode: false,
@@ -75,8 +91,6 @@ try {
     }, select: { id: true },
   })).id;
 
-  const doc = await buildInvoiceDoc(INV, ZZ);
-  const inv = await prisma.invoice.findUnique({ where: { id: INV }, select: { amount_paid_pennies: true } });
   const total = doc.vatRegistered ? doc.totals.grossPennies : doc.totals.netPennies;
   const link = await mintInvoicePayLink({
     doc, groupId: ZZ, recipient: 'gate', createdByUserId: null,
