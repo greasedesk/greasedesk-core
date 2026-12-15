@@ -102,6 +102,11 @@
       "noAllowance": "no allowance set",
       "leftBeforeYear": "left before the new leave year",
       "nothingUnused": "nothing unused"
-    }
+    },
+    "correctDays": "Days carried",
+    "correctReasonPlaceholder": "e.g. recount after the December timesheets",
+    "reasonRequired": "Say why the figure is changing — it goes on the record.",
+    "cancel": "Cancel",
+    "saving": "Saving…"
   }
 }

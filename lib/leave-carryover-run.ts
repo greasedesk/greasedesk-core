@@ -126,7 +126,11 @@ async function entitlementBalances(groupId: string, fromYear: number, costPerson
   });
 }
 
-export async function previewCarryover(args: { groupId: string; fromYear: number; costPersonId?: string }): Promise<CarryoverPreview> {
+export async function previewCarryover(args: {
+  groupId: string; fromYear: number; costPersonId?: string;
+  /** A requested override, for the single-person case only — the figure apply is about to write. */
+  overrideDays?: number | null;
+}): Promise<CarryoverPreview> {
   const { groupId, fromYear } = args;
   const { maxDays, expiryMonths } = await carryoverSettings(groupId);
   const expiresOn = carryoverDeadline(fromYear, expiryMonths);
@@ -149,7 +153,10 @@ export async function previewCarryover(args: { groupId: string; fromYear: number
       : null;
     const e = eligibleCarryover({
       fromYear, balanceDays: b.balance, maxDays,
-      overrideDays: row ? num(row.override_days) : null,
+      // An existing row's own override, or the one being requested now. Without the second, an
+      // override for a tenant with carry-over off would be judged ineligible by the very preview
+      // the apply reads, and the person would be filtered out before anything could be written.
+      overrideDays: row ? num(row.override_days) : (args.costPersonId && args.overrideDays != null ? args.overrideDays : null),
       workEndDate: b.workEndDate,
     });
     return {
@@ -202,8 +209,15 @@ export async function applyCarryover(args: {
     if (!owned) return { ...empty, refused: 'notFound' };
   }
 
-  const pv = await previewCarryover({ groupId: args.groupId, fromYear: args.fromYear, costPersonId: args.costPersonId });
-  if (!(pv.maxDays > 0)) return { ...empty, refused: 'carryoverDisabled', expiresOn: pv.expiresOn };
+  // An override is a named exception for ONE person; a bulk run can never be one.
+  const overriding = !!args.costPersonId && args.overrideDays != null;
+  const pv = await previewCarryover({
+    groupId: args.groupId, fromYear: args.fromYear, costPersonId: args.costPersonId,
+    overrideDays: overriding ? args.overrideDays : null,
+  });
+  // Carry-over switched off refuses the ORDINARY run and only that. The override above has already
+  // proved it carries a non-blank reason, which is what makes the exception auditable.
+  if (!(pv.maxDays > 0) && !overriding) return { ...empty, refused: 'carryoverDisabled', expiresOn: pv.expiresOn };
 
   const already = pv.people.filter((p) => p.alreadyCarried).length;
   const refusals = pv.people.filter((p) => p.refusal).map((p) => ({ costPersonId: p.costPersonId, name: p.name, refusal: p.refusal as CarryoverRefusal }));
@@ -211,7 +225,7 @@ export async function applyCarryover(args: {
 
   let carried = 0;
   for (const p of toCarry) {
-    const over = args.costPersonId && args.overrideDays != null ? args.overrideDays : null;
+    const over = overriding ? (args.overrideDays as number) : null;
     const days = over != null ? Math.min(over, p.balanceDays ?? 0) : p.days;
     try {
       await prisma.$transaction(async (tx: Prisma.TransactionClient) => {

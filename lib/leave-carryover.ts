@@ -75,10 +75,13 @@ export function eligibleCarryover(args: {
 }): { days: number; cappedBy: CappedBy; refusal: CarryoverRefusal | null } {
   const no = (refusal: CarryoverRefusal) => ({ days: 0, cappedBy: null as CappedBy, refusal });
 
-  // Tenant policy first. An override raises the CAP for one person; it is not a way round the
-  // feature being switched off, and an admin overriding on a tenant with carry-over off is a
-  // mistake worth refusing rather than honouring.
-  if (!(args.maxDays > 0)) return no('carryoverDisabled');
+  // Tenant policy first — but an OVERRIDE reaches past it. Leave a person could not take because
+  // of sickness or family leave carries whatever the garage's own policy says, so refusing the
+  // override here would make the product enforce the garage's preference over a statutory right.
+  // Ordinary carry-over on the same tenant stays refused, which is the pair that matters: one
+  // bypasses the policy by name and with a reason on the record, the other cannot bypass it at all.
+  // The cap it departed from is still written to the row (as 0), so the exception reads as one.
+  if (!(args.maxDays > 0) && args.overrideDays == null) return no('carryoverDisabled');
   // A null allowance is a missing measurement, not a zero one: there is no balance to carry.
   if (args.balanceDays == null) return no('noAllowance');
   // Nothing to carry INTO. The new leave year opens on 1 January of fromYear + 1; somebody whose

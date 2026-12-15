@@ -129,6 +129,17 @@ try {
   const r3 = elig({ balanceDays: 8, maxDays: 0 });
   check('  …and a tenant maximum of zero refuses the lot', r3?.refusal === 'carryoverDisabled',
     r3 ? String(r3.refusal) : 'threw');
+  // STATUTORY CARRY-OVER DOES NOT ASK THE TENANT'S PERMISSION. Leave untaken because of sickness
+  // or family leave carries whatever the garage's own policy says, so an override reaches past
+  // max_days = 0 — while ORDINARY carry-over on the same tenant stays refused, which is the clause
+  // directly above. The pair is the point: one bypasses the policy, the other cannot.
+  const r3b = elig({ balanceDays: 8, maxDays: 0, overrideDays: 3 });
+  check('  …but an admin override reaches past a disabled policy',
+    r3b?.days === 3 && r3b?.refusal === null && r3b?.cappedBy === 'override',
+    r3b ? `${r3b.days} / ${r3b.cappedBy} / refusal ${r3b.refusal}` : 'threw');
+  const r3c = elig({ balanceDays: 2, maxDays: 0, overrideDays: 9 });
+  check('  …and still cannot invent days they never had', r3c?.days === 2 && r3c?.refusal === null,
+    `${r3c?.days} — the balance binds even when the policy is off`);
   const r4 = elig({ balanceDays: 0, maxDays: 5 });
   check('  …nothing unused is its own refusal, distinct from the cap being off',
     r4?.refusal === 'nothingUnused', r4 ? String(r4.refusal) : 'threw');
@@ -330,6 +341,44 @@ try {
     'still 5 — the admin decides, the system does not');
   await prisma.leaveRecord.delete({ where: { id: extra.id } });
 
+  // ── 5c. CARRY-OVER OFF, AND THE ONE THING THAT STILL GETS THROUGH ────────────────────────────
+  console.log('\n— with the tenant policy switched off —');
+  const H = await mkPerson('Hazel');
+  await plantLeave(H.id, LAST_YEAR, 20);                         // 28 − 20 = 8 unused
+  await setPolicy(0, 15);
+  const offPlain = await applyAll(LAST_YEAR);
+  check('with the maximum at zero, an ordinary carry-over is refused',
+    offPlain?.refused === 'carryoverDisabled', String(offPlain?.refused ?? offPlain?.error));
+  check('  …and wrote nothing for Hazel', !(await lco.findFirst({ where: { cost_person_id: H.id }, select: { id: true } })),
+    'a disabled policy is a refusal, not a grant of zero');
+  const offBlank = await applyAll(LAST_YEAR, { costPersonId: H.id, overrideDays: 3, overrideReason: '  ' });
+  check('an override with a blank reason is refused even here',
+    offBlank?.refused === 'overrideReasonRequired', String(offBlank?.refused ?? offBlank?.error));
+  check('  …and still wrote nothing', !(await lco.findFirst({ where: { cost_person_id: H.id }, select: { id: true } })));
+  const offOver = await applyAll(LAST_YEAR, { costPersonId: H.id, overrideDays: 3, overrideReason: 'Signed off sick Oct–Dec; statutory carry-over' });
+  const hRow = await lco.findFirst({
+    where: { cost_person_id: H.id },
+    select: { days: true, cap_applied: true, override_days: true, override_reason: true },
+  });
+  check('an override WITH a reason gets through a disabled policy',
+    offOver?.carried === 1 && near(hRow?.days, 3),
+    `carried=${offOver?.carried ?? offOver?.error}, days=${hRow?.days} (hand-computed: min(8 unused, 3 override))`);
+  check('  …and the row records that the policy allowed none of it',
+    near(hRow?.cap_applied, 0) && near(hRow?.override_days, 3) && (hRow?.override_reason || '').length > 5,
+    `cap_applied=${hRow?.cap_applied}, override=${hRow?.override_days} — the exception is recorded against the policy it departed from`);
+  const offAudit = await prisma.auditLog.findMany({
+    where: { group_id: ZZ_GROUP, entity: 'cost_person', entity_id: H.id },
+    select: { action: true, diff_json: true },
+  });
+  check('  …and left both audit rows: the carry and the override',
+    offAudit.some((a) => a.action === 'leave.carried_over') && offAudit.some((a) => a.action === 'leave.carryover_overridden'),
+    offAudit.map((a) => a.action).join(', ') || 'none');
+  const offDiff = offAudit.find((a) => a.action === 'leave.carryover_overridden')?.diff_json ?? {};
+  check('  …with the reason and the cap it exceeded on the override row',
+    String(offDiff.reason || '').trim().length > 5 && Number(offDiff.cap) === 0,
+    `cap=${offDiff.cap}, reason=${String(offDiff.reason).slice(0, 34)}`);
+  await setPolicy(5, 15);
+
   // ── 6. THE LAPSE: DERIVED AND STAMPED MUST AGREE ─────────────────────────────────────────────
   // A carry whose deadline is already PAST, planted directly — the sweep's subject. 5 carried,
   // 2 days taken before the deadline → hand-computed 3 lapsed.
@@ -509,6 +558,53 @@ try {
     check('  …and no row was created for them',
       (await lco.count({ where: { cost_person_id: foreign.id } })) === 0);
   }
+  // ── 9b. THE CORRECTION, ON THE SCREEN, WITH NO BROWSER DIALOG ────────────────────────────────
+  // window.prompt cannot be styled, cannot show a server error beside the field it came from, and
+  // is the one part of this that did not look like the rest of the app. The clause drives the real
+  // tab: open it, press Correct, and the form must be IN THE PAGE.
+  console.log('\n— correcting a figure on the real screen —');
+  const panelSrc = read('pages/admin/roster.tsx');
+  const dialogs = ['window.prompt(', 'window.confirm(', 'window.alert('].filter((d) => {
+    const i = panelSrc.indexOf('function CarryoverPanel');
+    const j = i >= 0 ? panelSrc.indexOf('\nfunction ', i + 10) : -1;
+    const body = i >= 0 ? panelSrc.slice(i, j > 0 ? j : undefined) : '';
+    return body.includes(d);
+  });
+  check('the carry-over panel opens no browser dialog', dialogs.length === 0,
+    dialogs.join(', ') || 'no prompt, confirm or alert in CarryoverPanel');
+
+  await ap.goto(`${gateOrigin()}/admin/roster`, { waitUntil: 'domcontentloaded' });
+  await ap.getByRole('button', { name: 'Carry-over' }).click().catch(() => {});
+  await ap.waitForSelector('[data-testid="carryover-panel"]', { timeout: 20000 }).catch(() => {});
+  check('the Carry-over tab renders for an admin',
+    await ap.locator('[data-testid="carryover-panel"]').count() === 1,
+    `${await ap.locator('[data-testid="carryover-panel"]').count()} panel(s)`);
+  const aRowSel = `[data-testid="carryover-row-${A.id}"]`;
+  await ap.waitForSelector(aRowSel, { timeout: 20000 }).catch(() => {});
+  await ap.locator(`${aRowSel} [data-testid="carryover-correct"]`).click().catch(() => {});
+  const daysBox = ap.locator('[data-testid="carryover-correct-days"]');
+  const reasonBox = ap.locator('[data-testid="carryover-correct-reason"]');
+  check('pressing Correct opens a form in the page, not a dialog',
+    (await daysBox.count()) === 1 && (await reasonBox.count()) === 1,
+    `days=${await daysBox.count()}, reason=${await reasonBox.count()}`);
+  // A blank reason must be refused and SAID SO, beside the form — not swallowed.
+  await daysBox.fill('6').catch(() => {});
+  await reasonBox.fill('').catch(() => {});
+  await ap.locator('[data-testid="carryover-correct-save"]').click().catch(() => {});
+  const inlineErr = await ap.locator('[data-testid="carryover-correct-error"]').textContent().catch(() => '');
+  check('  …and a blank reason is refused in the form itself',
+    !!(inlineErr || '').trim(), `"${(inlineErr || '').trim().slice(0, 48)}"`);
+  check('  …with the figure unchanged while it was refused',
+    near((await lco.findFirst({ where: { cost_person_id: A.id }, select: { days: true } }))?.days, 5), 'still 5');
+  await reasonBox.fill('Recount after the December timesheets came in').catch(() => {});
+  await ap.locator('[data-testid="carryover-correct-save"]').click().catch(() => {});
+  await ap.waitForTimeout(1500);
+  check('a corrected figure saves from the form', near((await lco.findFirst({ where: { cost_person_id: A.id }, select: { days: true } }))?.days, 6),
+    `${(await lco.findFirst({ where: { cost_person_id: A.id }, select: { days: true } }))?.days} (typed 6)`);
+  const savedDays = (await lco.findFirst({ where: { cost_person_id: A.id }, select: { days: true } }))?.days;
+  check('  …and the form closed behind it', near(savedDays, 6) && (await ap.locator('[data-testid="carryover-correct-days"]').count()) === 0,
+    near(savedDays, 6) ? `${await ap.locator('[data-testid="carryover-correct-days"]').count()} form(s) still open` : 'VACUOUS: the save never landed, so a closed form proves nothing');
+
   await actx.close();
   } catch (e) {
     check('the permission and isolation section ran', false, `${describeError(e)} — the clauses after it still run`);

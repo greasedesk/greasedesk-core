@@ -82,6 +82,13 @@ function CarryoverPanel({ year, t, onApplied }: { year: number; t: any; onApplie
   const [months, setMonths] = useState('');
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
+  // The correction form, inline and one at a time. `correcting` is the person whose row is open —
+  // never a modal and never window.prompt: a dialog cannot be styled, cannot sit beside the figure
+  // it is changing, and has nowhere to put the server's answer when the reason comes back refused.
+  const [correcting, setCorrecting] = useState<string | null>(null);
+  const [cDays, setCDays] = useState('');
+  const [cReason, setCReason] = useState('');
+  const [cError, setCError] = useState('');
 
   const load = useCallback(async () => {
     try {
@@ -118,20 +125,35 @@ function CarryoverPanel({ year, t, onApplied }: { year: number; t: any; onApplie
     } finally { setBusy(false); }
   };
 
-  const correct = async (p: PreviewPerson) => {
-    const days = window.prompt(t('carryover.colCarries'), String(p.days));
-    if (days == null) return;
-    const reason = window.prompt(t('carryover.correctReason'), '');
-    if (reason == null || !reason.trim()) return;
+  const openCorrection = (p: PreviewPerson) => {
+    setCorrecting(p.costPersonId);
+    setCDays(String(p.days));
+    setCReason('');
+    setCError('');
+  };
+  const closeCorrection = () => { setCorrecting(null); setCError(''); };
+
+  const saveCorrection = async (p: PreviewPerson) => {
+    // Checked here for a fast answer AND on the server, which is the one that counts: the reason is
+    // the record of why a stated policy was departed from, and a blank one is the same as none.
+    if (!cReason.trim()) { setCError(t('carryover.reasonRequired')); return; }
     setBusy(true);
+    setCError('');
     try {
       const r = await fetch('/api/leave-carryover', {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fromYear, costPersonId: p.costPersonId, days: Number(days), reason }),
+        body: JSON.stringify({ fromYear, costPersonId: p.costPersonId, days: Number(cDays), reason: cReason }),
       });
       const d = await r.json();
+      // A refusal stays BESIDE THE FORM, with the form still open and still filled in. Putting it
+      // in the page-level note would move the answer away from the field it is about.
+      if (!r.ok) { setCError(d?.message || t('carryover.error')); return; }
       setNote(d?.message || '');
-      if (r.ok) { await load(); onApplied(); }
+      closeCorrection();
+      await load();
+      onApplied();
+    } catch {
+      setCError(t('carryover.error'));
     } finally { setBusy(false); }
   };
 
@@ -203,12 +225,42 @@ function CarryoverPanel({ year, t, onApplied }: { year: number; t: any; onApplie
                   </td>
                   <td className="py-1.5 text-right">
                     {p.alreadyCarried
-                      ? <button onClick={() => correct(p)} disabled={busy} className="text-xs text-accent underline disabled:opacity-40">{t('carryover.correct')}</button>
+                      ? <button onClick={() => openCorrection(p)} disabled={busy} data-testid="carryover-correct"
+                          className="text-xs text-accent underline disabled:opacity-40">{t('carryover.correct')}</button>
                       : (!p.refusal && p.days > 0 && pv.applicable &&
                         <button onClick={() => apply(p.costPersonId)} disabled={busy} className="text-xs text-accent underline disabled:opacity-40">{t('carryover.apply')}</button>)}
                   </td>
                 </tr>
-              ))}
+              )).flatMap((tr, i) => {
+                const p = pv.people[i];
+                if (correcting !== p.costPersonId) return [tr];
+                return [tr, (
+                  <tr key={`${p.costPersonId}-correct`} className="bg-surface-muted/40">
+                    <td colSpan={4} className="p-3">
+                      <div className="flex flex-wrap items-end gap-3">
+                        <label className="text-xs text-muted">
+                          <span className="block mb-1">{t('carryover.correctDays')}</span>
+                          <input data-testid="carryover-correct-days" value={cDays} onChange={(e) => setCDays(e.target.value)}
+                            inputMode="decimal" className={`${inputCls} w-24`} />
+                        </label>
+                        <label className="text-xs text-muted flex-1 min-w-[16rem]">
+                          <span className="block mb-1">{t('carryover.correctReason')}</span>
+                          <input data-testid="carryover-correct-reason" value={cReason} onChange={(e) => setCReason(e.target.value)}
+                            maxLength={500} placeholder={t('carryover.correctReasonPlaceholder')} className={`${inputCls} w-full`} />
+                        </label>
+                        <button onClick={() => saveCorrection(p)} disabled={busy} data-testid="carryover-correct-save"
+                          className="text-sm rounded-lg px-3 py-2 bg-accent text-white border border-accent disabled:opacity-50">
+                          {busy ? t('carryover.saving') : t('carryover.save')}
+                        </button>
+                        <button onClick={closeCorrection} disabled={busy} className={btnCls}>{t('carryover.cancel')}</button>
+                      </div>
+                      {cError && (
+                        <p data-testid="carryover-correct-error" className="text-xs text-danger mt-2">{cError}</p>
+                      )}
+                    </td>
+                  </tr>
+                )];
+              })}
             </tbody>
           </table>
         )}
