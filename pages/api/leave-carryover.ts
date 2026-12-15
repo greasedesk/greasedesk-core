@@ -24,6 +24,14 @@ const YEAR = (v: unknown): number | null => {
   return Number.isInteger(n) && n >= 2000 && n <= 2100 ? n : null;
 };
 
+/** "1 December 2026" — read by an admin, so spelled out rather than ISO. */
+const fmtDay = (iso?: string): string => {
+  if (!iso) return 'the date the window opens';
+  const d = new Date(`${iso}T00:00:00.000Z`);
+  return Number.isNaN(d.getTime()) ? iso
+    : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+};
+
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   const vis = await requireAdminApi(req, res); // 401/403 handled inside
   if (!vis) return;
@@ -49,8 +57,13 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         overrideDays: over, overrideReason: overrideReason == null ? null : String(overrideReason),
       });
       if (result.refused === 'notFound') return res.status(404).json({ message: 'Person not found.', ...result });
-      if (result.refused === 'yearNotEnded') {
-        return res.status(409).json({ message: `The ${y} leave year has not ended yet — you can preview it, but nothing can be carried until ${y + 1} begins.`, ...result });
+      if (result.refused === 'windowNotOpen') {
+        // NAMES THE DATE. A refusal an admin cannot plan around is a dead end, and with the window
+        // setting the date is no longer guessable from the year — it depends on tenant policy.
+        return res.status(409).json({
+          message: `Carry-over for ${y} can be applied from ${fmtDay(result.opensOn)}. You can preview it until then.`,
+          ...result,
+        });
       }
       if (result.refused === 'overrideReasonRequired') {
         return res.status(400).json({ message: 'Give a reason for carrying more than the maximum.', ...result });

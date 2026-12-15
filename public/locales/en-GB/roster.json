@@ -87,7 +87,6 @@
     "preview": "Preview",
     "apply": "Carry over",
     "applyAll": "Carry over everyone",
-    "notEnded": "The {{fromYear}} leave year has not ended — you can preview it, but nothing can be carried until {{toYear}} begins.",
     "colPerson": "Person",
     "colUnused": "Unused",
     "colCarries": "Carries",
@@ -107,6 +106,18 @@
     "correctReasonPlaceholder": "e.g. recount after the December timesheets",
     "reasonRequired": "Say why the figure is changing — it goes on the record.",
     "cancel": "Cancel",
-    "saving": "Saving…"
+    "saving": "Saving…",
+    "opensMonths": "Can be applied from",
+    "opensOption": {
+      "0": "Once the leave year has ended",
+      "1": "1 month before the year ends",
+      "n": "{{n}} months before the year ends",
+      "12": "From the start of the leave year"
+    },
+    "opensIs": "Carry-over for {{fromYear}} can be applied from {{date}} — before the leave year ends.",
+    "opensAtYearEnd": "Carry-over for {{fromYear}} can be applied from {{date}}, once the leave year has ended.",
+    "notOpen": "Carry-over for {{fromYear}} can be applied from {{date}}. You can preview it until then.",
+    "mismatchBanner_one": "1 person took leave in {{fromYear}} after their carry-over was applied. Check the figure below and correct it — nothing has been adjusted automatically.",
+    "mismatchBanner_other": "{{count}} people took leave in {{fromYear}} after their carry-over was applied. Check the figures below and correct them — nothing has been adjusted automatically."
   }
 }

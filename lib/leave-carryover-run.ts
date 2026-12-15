@@ -23,7 +23,8 @@ import { prisma } from '@/lib/db';
 import { writeAudit } from '@/lib/audit';
 import { valuesAtWindowEnd, isNullableNumber } from '@/lib/capacity';
 import {
-  carryoverDeadline, eligibleCarryover, splitTaken, lapsedDaysAsAt, deductingDays,
+  carryoverDeadline, carryoverWindowOpens, carryoverWindowOpen,
+  eligibleCarryover, splitTaken, lapsedDaysAsAt, deductingDays,
   type CappedBy, type CarryoverRefusal,
 } from '@/lib/leave-carryover';
 
@@ -51,27 +52,27 @@ export type CarryoverPreview = {
   fromYear: number;
   maxDays: number;
   expiryMonths: number;
+  opensMonthsBefore: number;
   expiresOn: string;
-  /** True once the leave year has ended and apply is permitted. */
+  /** The first day a carry-over out of `fromYear` may be applied. */
+  opensOn: string;
+  /** True once the window has opened and apply is permitted. Preview itself is always available. */
   applicable: boolean;
   people: PreviewPerson[];
 };
 
 /** The tenant's carry-over policy. */
-export async function carryoverSettings(groupId: string): Promise<{ maxDays: number; expiryMonths: number }> {
+export async function carryoverSettings(groupId: string): Promise<{ maxDays: number; expiryMonths: number; opensMonthsBefore: number }> {
   const g = (await prisma.group.findUnique({
     where: { id: groupId },
-    select: { leave_carryover_max_days: true, leave_carryover_expiry_months: true },
+    select: { leave_carryover_max_days: true, leave_carryover_expiry_months: true, leave_carryover_opens_months_before: true },
   })) as any;
   return {
     maxDays: g?.leave_carryover_max_days == null ? 0 : Number(g.leave_carryover_max_days),
     expiryMonths: g?.leave_carryover_expiry_months == null ? 3 : Number(g.leave_carryover_expiry_months),
+    // 0 is both the default and the pre-window behaviour, so an absent value reads correctly.
+    opensMonthsBefore: g?.leave_carryover_opens_months_before == null ? 0 : Number(g.leave_carryover_opens_months_before),
   };
-}
-
-/** The new leave year opens on 1 January of fromYear + 1; apply is refused until it has. */
-export function leaveYearHasEnded(fromYear: number, asOf: string = todayISO()): boolean {
-  return asOf >= `${fromYear + 1}-01-01`;
 }
 
 /**
@@ -132,8 +133,9 @@ export async function previewCarryover(args: {
   overrideDays?: number | null;
 }): Promise<CarryoverPreview> {
   const { groupId, fromYear } = args;
-  const { maxDays, expiryMonths } = await carryoverSettings(groupId);
+  const { maxDays, expiryMonths, opensMonthsBefore } = await carryoverSettings(groupId);
   const expiresOn = carryoverDeadline(fromYear, expiryMonths);
+  const opensOn = carryoverWindowOpens(fromYear, opensMonthsBefore);
   const balances = await entitlementBalances(groupId, fromYear, args.costPersonId);
   const existing = (await prisma.leaveCarryOver.findMany({
     where: { group_id: groupId, from_year: fromYear },
@@ -170,11 +172,15 @@ export async function previewCarryover(args: {
     };
   });
 
-  return { fromYear, maxDays, expiryMonths, expiresOn, applicable: leaveYearHasEnded(fromYear), people };
+  // opensOn travels with the preview because every refusal and banner downstream has to NAME it.
+  // "Not yet" without a date leaves the admin nothing to act on and nothing to plan around.
+  return { fromYear, maxDays, expiryMonths, opensMonthsBefore, expiresOn, opensOn, applicable: carryoverWindowOpen(fromYear, opensMonthsBefore, todayISO()), people };
 }
 
 export type ApplyResult = {
-  refused?: 'yearNotEnded' | 'overrideReasonRequired' | 'notFound' | 'carryoverDisabled';
+  refused?: 'windowNotOpen' | 'overrideReasonRequired' | 'notFound' | 'carryoverDisabled';
+  /** Set on a windowNotOpen refusal: the date the admin is waiting for. */
+  opensOn?: string;
   carried: number;
   already: number;
   refused_count: number;
@@ -200,7 +206,12 @@ export async function applyCarryover(args: {
   if (args.overrideDays != null && !String(args.overrideReason ?? '').trim()) {
     return { ...empty, refused: 'overrideReasonRequired' };
   }
-  if (!leaveYearHasEnded(args.fromYear)) return { ...empty, refused: 'yearNotEnded' };
+  // THE WINDOW, not the year's end: a tenant may open it early so staff can be given their carried
+  // days before the year is out. Applying early is what makes the mismatch flag load-bearing.
+  const { opensMonthsBefore } = await carryoverSettings(args.groupId);
+  if (!carryoverWindowOpen(args.fromYear, opensMonthsBefore, todayISO())) {
+    return { ...empty, refused: 'windowNotOpen', opensOn: carryoverWindowOpens(args.fromYear, opensMonthsBefore) };
+  }
 
   if (args.costPersonId) {
     const owned = await prisma.costPerson.findFirst({

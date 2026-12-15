@@ -38,7 +38,7 @@ type PreviewPerson = {
   alreadyCarried: { days: number; expiresOn: string; overrideDays: number | null } | null;
   mismatch: { frozen: number; current: number } | null;
 };
-type Preview = { fromYear: number; maxDays: number; expiryMonths: number; expiresOn: string; applicable: boolean; people: PreviewPerson[] };
+type Preview = { fromYear: number; maxDays: number; expiryMonths: number; opensMonthsBefore: number; expiresOn: string; opensOn: string; applicable: boolean; people: PreviewPerson[] };
 type Holiday = { id: string; date: string; label: string; siteId: string | null };
 type SaveResult = { booked?: string[]; skipped?: Array<{ date: string; reason: string }> };
 
@@ -80,6 +80,7 @@ function CarryoverPanel({ year, t, onApplied }: { year: number; t: any; onApplie
   const [pv, setPv] = useState<Preview | null>(null);
   const [max, setMax] = useState('');
   const [months, setMonths] = useState('');
+  const [opens, setOpens] = useState('0');
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
   // The correction form, inline and one at a time. `correcting` is the person whose row is open —
@@ -94,7 +95,7 @@ function CarryoverPanel({ year, t, onApplied }: { year: number; t: any; onApplie
     try {
       const r = await fetch(`/api/leave-carryover?fromYear=${fromYear}`, { cache: 'no-store' });
       const d = await r.json();
-      if (r.ok) { setPv(d); setMax(String(d.maxDays)); setMonths(String(d.expiryMonths)); }
+      if (r.ok) { setPv(d); setMax(String(d.maxDays)); setMonths(String(d.expiryMonths)); setOpens(String(d.opensMonthsBefore ?? 0)); }
     } catch { /* the note below carries any failure the user can act on */ }
   }, [fromYear]);
   useEffect(() => { load(); }, [load]);
@@ -104,7 +105,7 @@ function CarryoverPanel({ year, t, onApplied }: { year: number; t: any; onApplie
     try {
       const r = await fetch('/api/leave-settings', {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ maxDays: Number(max), expiryMonths: Number(months) }),
+        body: JSON.stringify({ maxDays: Number(max), expiryMonths: Number(months), opensMonthsBefore: Number(opens) }),
       });
       const d = await r.json();
       setNote(r.ok ? t('carryover.saved') : (d?.message || t('carryover.error')));
@@ -158,6 +159,7 @@ function CarryoverPanel({ year, t, onApplied }: { year: number; t: any; onApplie
   };
 
   const eligible = (pv?.people || []).filter((p) => !p.alreadyCarried && !p.refusal && p.days > 0);
+  const mismatched = (pv?.people || []).filter((p) => !!p.mismatch);
 
   return (
     <div className="space-y-4" data-testid="carryover-panel">
@@ -172,12 +174,32 @@ function CarryoverPanel({ year, t, onApplied }: { year: number; t: any; onApplie
             <span className="block mb-1">{t('carryover.expiryMonths')}</span>
             <input data-testid="carryover-months" value={months} onChange={(e) => setMonths(e.target.value)} inputMode="numeric" className={`${inputCls} w-28`} />
           </label>
+          <label className="text-xs text-muted">
+            <span className="block mb-1">{t('carryover.opensMonths')}</span>
+            {/* A SELECT, not a free integer: the useful values are few and each one reads as a
+                policy ("from 1 December"), where a number box invites 7 and means nothing. */}
+            <select data-testid="carryover-opens" value={opens} onChange={(e) => setOpens(e.target.value)} className={`${inputCls} w-56`}>
+              <option value="0">{t('carryover.opensOption.0')}</option>
+              <option value="1">{t('carryover.opensOption.1')}</option>
+              <option value="2">{t('carryover.opensOption.n', { n: 2 })}</option>
+              <option value="3">{t('carryover.opensOption.n', { n: 3 })}</option>
+              <option value="6">{t('carryover.opensOption.n', { n: 6 })}</option>
+              <option value="12">{t('carryover.opensOption.12')}</option>
+            </select>
+          </label>
           <button onClick={saveSettings} disabled={busy} className={btnCls} data-testid="carryover-save">{t('carryover.save')}</button>
         </div>
         <p className="text-xs text-muted mt-2">{t('carryover.maxDaysHint')}</p>
         {pv && Number(pv.maxDays) > 0 && (
           <p className="text-xs text-muted mt-1" data-testid="carryover-deadline">
             {t('carryover.deadlineIs', { fromYear, date: fmtDeadline(pv.expiresOn) })}
+          </p>
+        )}
+        {pv && Number(pv.maxDays) > 0 && (
+          <p className="text-xs text-muted mt-1" data-testid="carryover-opens-date">
+            {Number(pv.opensMonthsBefore) > 0
+              ? t('carryover.opensIs', { fromYear: pv.fromYear, date: fmtDeadline(pv.opensOn) })
+              : t('carryover.opensAtYearEnd', { fromYear: pv.fromYear, date: fmtDeadline(pv.opensOn) })}
           </p>
         )}
         {pv && !(Number(pv.maxDays) > 0) && <p className="text-xs text-muted mt-1">{t('carryover.off')}</p>}
@@ -193,8 +215,16 @@ function CarryoverPanel({ year, t, onApplied }: { year: number; t: any; onApplie
             data-testid="carryover-apply-all">{t('carryover.applyAll')}</button>
         </div>
         {pv && !pv.applicable && (
-          <p className="text-sm text-warn mb-3" data-testid="carryover-not-ended">
-            {t('carryover.notEnded', { fromYear, toYear: year })}
+          <p className="text-sm text-warn mb-3" data-testid="carryover-not-open">
+            {t('carryover.notOpen', { fromYear, date: fmtDeadline(pv.opensOn) })}
+          </p>
+        )}
+        {/* THE MISMATCH, AT THE TOP. With an early window an admin can apply in December and the
+            year can still change in the days after, so the flag cannot live only on a row that may
+            be below the fold. It summarises; the row is still where the correction is made. */}
+        {mismatched.length > 0 && (
+          <p className="text-sm text-warn mb-3" data-testid="carryover-mismatch-banner">
+            {t('carryover.mismatchBanner', { count: mismatched.length, fromYear })}
           </p>
         )}
         {!pv && <p className="text-sm text-muted">{t('loading')}</p>}

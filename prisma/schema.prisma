@@ -420,6 +420,10 @@ model Group {
   // would need a rule for which January and would fall INSIDE the leave year once the banked
   // configurable leave-year start lands. The resolved date is FROZEN onto each carry row.
   leave_carryover_expiry_months Int       @default(3)
+  /// Months BEFORE the leave year ends from which a carry-over may be applied. 0 = only once the
+  /// year has ended; 1 = from 1 December for a calendar leave year. Staff can be given their
+  /// carried days before the year is out, which is why the mismatch flag exists.
+  leave_carryover_opens_months_before Int  @default(0)
   /// Show cars whose quote has lapsed on the marketing board. An OFF SWITCH for something that is
   /// on, not an opt-in — the opposite polarity from Site.intake_prompt_*, deliberately: a lapsed
   /// quote is a lead every garage has, where a diagnostic scan is equipment some garages lack.

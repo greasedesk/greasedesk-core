@@ -2,9 +2,14 @@
  * File: lib/leave-carryover.ts
  * UNUSED LEAVE CROSSING INTO THE NEXT YEAR: THE WHOLE RULE, AND NONE OF THE DATABASE.
  *
- * LEAF, deliberately: imports nothing. The Roster page renders the carried line, so this is
- * bundled into the browser, and a constant pulled from a module that reaches the database drags
- * Prisma in behind it. Everything here is arithmetic over values the caller already holds.
+ * LEAF, deliberately: it reaches nothing. Everything here is arithmetic over values the caller
+ * already holds, so it can be read from a server path or a browser one without dragging Prisma in.
+ *
+ * ON THE BROWSER CLAIM: the first version of this comment said the Roster page bundles this module
+ * because it renders the carried line. It does not — checked against the DEPLOYED chunk, which
+ * holds the renderer and none of the rule: the page reads server-computed values off its props and
+ * never imports this file. The leaf discipline still holds for lib/roster.ts and the two API
+ * routes, which is a real constraint; the browser half was a premise nobody had measured.
  *
  * ── CARRY-OVER IS ALLOWANCE ACCOUNTING AND NEVER A LEAVE ROW ────────────────────────────────────
  * getAvailableHours reads LeaveRecord type-blind by design (lib/capacity): every row subtracts
@@ -57,6 +62,29 @@ export function carryoverDeadline(fromYear: number, expiryMonths: number): strin
   const month = target % 12;
   // Day 0 of the following month = the last day of this one. Leap years included, for free.
   return new Date(Date.UTC(year, month + 1, 0)).toISOString().slice(0, 10);
+}
+
+/**
+ * The first day from which a carry-over may be APPLIED, counted backwards from the leave year's end.
+ *
+ * THE FIRST DAY OF THE NTH MONTH BACK, not the same day-of-month N months earlier. One month before
+ * a calendar year is 1 December; counting 31 days back from 31 December lands on 30 November, and
+ * counting a month back from the 31st asks November for a day it does not have.
+ *
+ * 0 is the behaviour this setting replaced: apply only once the leave year has ended. The count is
+ * clamped to a single leave year — 13 months back would otherwise open the window in the year
+ * BEFORE the one being carried out of, which is not a policy anybody means.
+ */
+export function carryoverWindowOpens(fromYear: number, monthsBefore: number): string {
+  const n = Math.min(12, Math.max(0, Math.trunc(monthsBefore || 0)));
+  // Month index 0 of fromYear + 1 is January; stepping back n months stays inside fromYear.
+  return new Date(Date.UTC(fromYear + 1, 0 - n, 1)).toISOString().slice(0, 10);
+}
+
+/** Whether the window is open on `asOf`. The opening day itself counts — a window that opens on
+ *  1 December opens ON 1 December. */
+export function carryoverWindowOpen(fromYear: number, monthsBefore: number, asOf: string): boolean {
+  return asOf >= carryoverWindowOpens(fromYear, monthsBefore);
 }
 
 /**

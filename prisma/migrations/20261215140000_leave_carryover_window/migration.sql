@@ -1,0 +1,11 @@
+-- @migration: additive
+--
+-- WHEN A CARRY-OVER MAY BE APPLIED, counted backwards from the end of the leave year.
+-- 0 (the default, and the behaviour before this column existed) = only once the year has ended.
+-- 1 = from 1 December for a calendar leave year, so staff can be told their carried days before
+-- the year is out. Applying early means the year can still change underneath the figure, which is
+-- what the existing source_balance mismatch flag reports.
+--
+-- DEFAULT 0 so every existing row keeps today's behaviour and no deployed writer has to know the
+-- column exists.
+ALTER TABLE "Group" ADD COLUMN "leave_carryover_opens_months_before" INTEGER NOT NULL DEFAULT 0;

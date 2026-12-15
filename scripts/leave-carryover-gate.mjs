@@ -103,6 +103,28 @@ try {
   check('  …fifteen months reaches into the year after next', dl(2025, 15) === '2027-03-31', String(dl(2025, 15)));
   check('zero months ends the deadline with the leave year itself', dl(2026, 0) === '2026-12-31', String(dl(2026, 0)));
 
+  // ── 1b. THE WINDOW OPENS BEFORE THE YEAR ENDS ────────────────────────────────────────────────
+  // Counted BACKWARDS from the end of the leave year, so "1" is the worked example in the brief:
+  // 1 December for a calendar year. The first day of that month, not the same day-of-month — a
+  // window that opened on the 31st would open on a date November does not have.
+  console.log('\n— when carry-over can be applied —');
+  const wo = (y, n) => { try { return S.carryoverWindowOpens(y, n); } catch { return null; } };
+  check('zero months before = the day the new leave year opens', wo(2026, 0) === '2027-01-01', String(wo(2026, 0)));
+  check('  …one month before a calendar year = 1 December', wo(2026, 1) === '2026-12-01',
+    `${wo(2026, 1)} — the worked example`);
+  check('  …two months before = 1 November', wo(2026, 2) === '2026-11-01', String(wo(2026, 2)));
+  check('  …three crosses into a 31-day month without landing on the 31st', wo(2026, 3) === '2026-10-01', String(wo(2026, 3)));
+  check('  …twelve = the first day of the leave year itself', wo(2026, 12) === '2026-01-01', String(wo(2026, 12)));
+  check('  …and the count is clamped, never wrapping into the year before',
+    wo(2026, 13) === '2026-01-01' && wo(2026, -4) === '2027-01-01',
+    `${wo(2026, 13)} / ${wo(2026, -4)} — 13 months back would otherwise read as December 2025`);
+  const wOpen = (y, n, asOf) => { try { return S.carryoverWindowOpen(y, n, asOf); } catch { return null; } };
+  check('the opening day itself counts as open', wOpen(2026, 1, '2026-12-01') === true, String(wOpen(2026, 1, '2026-12-01')));
+  check('  …and the day before it does not', wOpen(2026, 1, '2026-11-30') === false, String(wOpen(2026, 1, '2026-11-30')));
+  check('  …a window of zero stays shut on the last day of the leave year',
+    wOpen(2026, 0, '2026-12-31') === false && wOpen(2026, 0, '2027-01-01') === true,
+    `31 Dec → ${wOpen(2026, 0, '2026-12-31')}, 1 Jan → ${wOpen(2026, 0, '2027-01-01')}`);
+
   // ── 2. THE CAP, THE OVERRIDE, AND THE THREE REFUSALS ─────────────────────────────────────────
   console.log('\n— what each person is eligible to carry —');
   const elig = (a) => { try { return S.eligibleCarryover({ fromYear: LAST_YEAR, ...a }); } catch { return null; } };
@@ -208,10 +230,11 @@ try {
     settingsWere ? 'both columns present' : 'absent — every apply clause below asserts nothing yet');
   // 15 months so the deadline sits in the FUTURE: the lapse clauses get their own past-dated
   // fixture in section 6, and mixing the two would make "remaining" untestable.
-  const setPolicy = (max, months) => prisma.group
-    .update({ where: { id: ZZ_GROUP }, data: { leave_carryover_max_days: max, leave_carryover_expiry_months: months } })
+  const setPolicy = (max, months, opens = 0) => prisma.group
+    .update({ where: { id: ZZ_GROUP }, data: { leave_carryover_max_days: max, leave_carryover_expiry_months: months, leave_carryover_opens_months_before: opens } })
     .catch(() => null);
-  await setPolicy(5, 15);
+  check('premise: the three policy columns exist and are writable', !!(await setPolicy(5, 15, 0)),
+    'without this the window clauses below measure an unchanged policy, not a rule');
 
   const mkPerson = async (suffix, over = {}) => {
     const p = await prisma.costPerson.create({
@@ -265,9 +288,12 @@ try {
 
   // APPLY IS REFUSED UNTIL THE YEAR HAS ENDED.
   const applyAll = (y, opts = {}) => run('applyCarryover', { groupId: ZZ_GROUP, fromYear: y, userId: null, ...opts });
-  const tooSoon = await applyAll(new Date().getUTCFullYear());
-  check(`applying the CURRENT leave year is refused — it has not ended`, tooSoon?.refused === 'yearNotEnded',
+  const THIS_YEAR = new Date().getUTCFullYear();
+  const tooSoon = await applyAll(THIS_YEAR);
+  check(`applying the CURRENT leave year is refused — the window has not opened`, tooSoon?.refused === 'windowNotOpen',
     `${tooSoon?.refused ?? tooSoon?.error ?? JSON.stringify(tooSoon).slice(0, 80)}`);
+  check('  …and the refusal NAMES the date it is waiting for', tooSoon?.opensOn === `${THIS_YEAR + 1}-01-01`,
+    `${tooSoon?.opensOn} — "not yet" without a date leaves the admin nothing to act on`);
   check('  …and nothing was written by the attempt',
     (await lco.count({ where: { group_id: ZZ_GROUP } })) === 0);
 
@@ -378,6 +404,61 @@ try {
     String(offDiff.reason || '').trim().length > 5 && Number(offDiff.cap) === 0,
     `cap=${offDiff.cap}, reason=${String(offDiff.reason).slice(0, 34)}`);
   await setPolicy(5, 15);
+
+  // ── 5d. APPLYING EARLY, WHICH IS THE WHOLE POINT OF THE WINDOW ───────────────────────────────
+  // THE DATES HERE ARE CHOSEN SO THE CLAUSES DO NOT DEPEND ON TODAY. A window of 1 month opens on
+  // 1 December, so a gate asserting it on the current year passes in December and fails in June —
+  // seasonal, and it would read as a regression. The two settings used below are the boundaries
+  // that hold whatever the date: 0 can never be open during its own leave year, and 12 opened on
+  // its first day. The 1-month case is pinned in the pure section above, where no clock reaches it.
+  console.log('\n— applying before the leave year has ended —');
+  const J = await mkPerson('Juniper');
+  await plantLeave(J.id, THIS_YEAR, 20);                        // 28 − 20 = 8 unused THIS year
+  await setPolicy(5, 15, 0);
+  const shutJ = await applyAll(THIS_YEAR, { costPersonId: J.id });
+  check('with the window shut, applying the running leave year is refused',
+    shutJ?.refused === 'windowNotOpen' && shutJ?.opensOn === `${THIS_YEAR + 1}-01-01`,
+    `${shutJ?.refused} until ${shutJ?.opensOn}`);
+  await setPolicy(5, 15, 12);
+  const pvOpen = await run('previewCarryover', { groupId: ZZ_GROUP, fromYear: THIS_YEAR, costPersonId: J.id });
+  check('  …and opening the window makes the SAME year applicable',
+    pvOpen?.applicable === true && pvOpen?.opensOn === `${THIS_YEAR}-01-01`,
+    `applicable=${pvOpen?.applicable}, opensOn=${pvOpen?.opensOn}`);
+  const earlyJ = await applyAll(THIS_YEAR, { costPersonId: J.id });
+  const jRow = () => lco.findFirst({ where: { cost_person_id: J.id, from_year: THIS_YEAR }, select: { days: true, source_balance: true } });
+  check('  …so the carry-over can be applied before the year is out',
+    earlyJ?.carried === 1 && near((await jRow())?.days, 5),
+    `carried=${earlyJ?.carried ?? earlyJ?.refused ?? earlyJ?.error}, days=${(await jRow())?.days} (hand-computed: min(8 unused, cap 5))`);
+  check('  …against the balance as it stood, frozen', near((await jRow())?.source_balance, 8),
+    `source_balance=${(await jRow())?.source_balance}`);
+
+  // AND THE HAZARD THE WINDOW CREATES. Applying early means the year can still change underneath.
+  await plantLeave(J.id, THIS_YEAR, 3, 200);                    // three more days, booked AFTER
+  const pvMis = await run('previewCarryover', { groupId: ZZ_GROUP, fromYear: THIS_YEAR, costPersonId: J.id });
+  const jp = (pvMis?.people || []).find((x) => x.costPersonId === J.id);
+  check('leave booked after an early carry-over shows as a MISMATCH',
+    !!jp?.mismatch && near(jp.mismatch.frozen, 8) && near(jp.mismatch.current, 5),
+    jp?.mismatch ? `frozen ${jp.mismatch.frozen} vs current ${jp.mismatch.current} (hand-computed: 28 − 23)` : 'none');
+  check('  …and the figure was NOT auto-adjusted behind the admin', near((await jRow())?.days, 5),
+    `${(await jRow())?.days} — a silent correction is the thing this flag exists to prevent`);
+
+  // ── 5e. ORDER OF USE IS BY LEAVE DATE, NOT BOOKING DATE ──────────────────────────────────────
+  // The carried pot is spent first by leave DATED in the new year, whenever it was entered. Leave
+  // booked before the carry-over existed must still consume it, or an admin applying early would
+  // hand somebody days that silently went unspent.
+  console.log('\n— leave booked before the carry-over was applied —');
+  const L = await mkPerson('Larch');
+  await plantLeave(L.id, LAST_YEAR, 20);                        // 8 unused in LAST_YEAR
+  await plantLeave(L.id, LAST_YEAR + 1, 3);                     // THREE DAYS, DATED NEXT YEAR, entered FIRST
+  await setPolicy(5, 15, 0);
+  const lApplied = await applyAll(LAST_YEAR, { costPersonId: L.id });
+  const lLapse = await run('derivedLapse', { groupId: ZZ_GROUP, costPersonId: L.id, fromYear: LAST_YEAR });
+  check('leave entered BEFORE the carry-over still spends the carried days first',
+    lApplied?.carried === 1 && near(lLapse?.carriedUsed, 3),
+    `carriedUsed=${lLapse?.carriedUsed} of ${lLapse?.carriedDays} (hand-computed: 3 days dated ${LAST_YEAR + 1}, booked before the apply)`);
+  check('  …leaving the remainder of the carried pot, not the entitlement',
+    near(lLapse?.carriedRemaining, 2), `carriedRemaining=${lLapse?.carriedRemaining} (5 − 3)`);
+  await setPolicy(5, 15, 0);
 
   // ── 6. THE LAPSE: DERIVED AND STAMPED MUST AGREE ─────────────────────────────────────────────
   // A carry whose deadline is already PAST, planted directly — the sweep's subject. 5 carried,
@@ -492,11 +573,16 @@ try {
     check('  …cannot apply one', sPost.status === 403, `${sPost.status}`);
     const sPatch = await callAs(sp, 'PATCH', '/api/leave-carryover', { costPersonId: A.id, fromYear: LAST_YEAR, days: 9, reason: 'nope' });
     check('  …cannot correct one', sPatch.status === 403, `${sPatch.status}`);
-    const sSet = await callAs(sp, 'PATCH', '/api/leave-settings', { maxDays: 99, expiryMonths: 12 });
-    check('  …and cannot change the tenant policy', sSet.status === 403, `${sSet.status}`);
+    const sSet = await callAs(sp, 'PATCH', '/api/leave-settings', { maxDays: 99, expiryMonths: 12, opensMonthsBefore: 6 });
+    check('  …and cannot change the tenant policy, the new window included', sSet.status === 403, `${sSet.status}`);
+    const sAfter = await prisma.group.findUnique({
+      where: { id: ZZ_GROUP },
+      select: { leave_carryover_max_days: true, leave_carryover_opens_months_before: true },
+    }).catch(() => null);
     check('  …with the tenant maximum still where the admin left it',
-      near((await prisma.group.findUnique({ where: { id: ZZ_GROUP }, select: { leave_carryover_max_days: true } }).catch(() => null))?.leave_carryover_max_days, 5),
-      'a 403 that still wrote would be the worst of both');
+      near(sAfter?.leave_carryover_max_days, 5), 'a 403 that still wrote would be the worst of both');
+    check('  …and the window still shut', sAfter?.leave_carryover_opens_months_before === 0,
+      `${sAfter?.leave_carryover_opens_months_before} — a STANDARD user who can open the window can hand out next year's leave`);
     await sctx.close();
   }
 
@@ -505,8 +591,24 @@ try {
   const aGet = await callAs(ap, 'GET', `/api/leave-carryover?fromYear=${LAST_YEAR}`);
   check('an admin CAN preview — so the refusals above were about the role', aGet.status === 200,
     `${aGet.status} ${JSON.stringify(aGet.body).slice(0, 60)}`);
-  const aSet = await callAs(ap, 'PATCH', '/api/leave-settings', { maxDays: 5, expiryMonths: 15 });
-  check('  …and can set the policy', aSet.status === 200, `${aSet.status}`);
+  const aSet = await callAs(ap, 'PATCH', '/api/leave-settings', { maxDays: 5, expiryMonths: 15, opensMonthsBefore: 1 });
+  check('  …and can set the policy, the window included', aSet.status === 200, `${aSet.status}`);
+  check('  …which answers with the date the window opens, not just the number',
+    aSet.body?.exampleOpensOn === `${THIS_YEAR}-12-01`,
+    `${aSet.body?.exampleOpensOn} — one month before a calendar year ends`);
+  check('  …and the column actually moved',
+    (await prisma.group.findUnique({ where: { id: ZZ_GROUP }, select: { leave_carryover_opens_months_before: true } }).catch(() => null))?.leave_carryover_opens_months_before === 1,
+    'the 200 has to have written something');
+  const aBad = await callAs(ap, 'PATCH', '/api/leave-settings', { maxDays: 5, expiryMonths: 15, opensMonthsBefore: 13 });
+  check('  …but not a window wider than the leave year', aBad.status === 400, `${aBad.status}`);
+  const aAudit = await prisma.auditLog.findFirst({
+    where: { group_id: ZZ_GROUP, action: 'settings.leave' },
+    orderBy: { created_at: 'desc' }, select: { diff_json: true },
+  }).catch(() => null);
+  check('  …and the change is audited with the window on both sides',
+    !!aAudit?.diff_json?.to && 'opensMonthsBefore' in (aAudit.diff_json.to || {}) && 'opensMonthsBefore' in (aAudit.diff_json.from || {}),
+    JSON.stringify(aAudit?.diff_json?.to ?? 'no settings.leave row').slice(0, 90));
+  await callAs(ap, 'PATCH', '/api/leave-settings', { maxDays: 5, expiryMonths: 15, opensMonthsBefore: 0 });
 
   // ISOLATION: a person id belonging to another tenant, read at run time, never written to.
   const foreign = await prisma.costPerson.findFirst({ where: { group_id: { not: ZZ_GROUP } }, select: { id: true } });
@@ -604,6 +706,53 @@ try {
   const savedDays = (await lco.findFirst({ where: { cost_person_id: A.id }, select: { days: true } }))?.days;
   check('  …and the form closed behind it', near(savedDays, 6) && (await ap.locator('[data-testid="carryover-correct-days"]').count()) === 0,
     near(savedDays, 6) ? `${await ap.locator('[data-testid="carryover-correct-days"]').count()} form(s) still open` : 'VACUOUS: the save never landed, so a closed form proves nothing');
+
+  // ── 9c. THE WINDOW, ON THE SCREEN ────────────────────────────────────────────────────────────
+  // A setting an admin cannot see is a setting nobody uses. Driven through the control itself, so
+  // the clause fails if the select exists but writes nothing, or writes without showing the date.
+  console.log('\n— the window setting, and the banners that depend on it —');
+  const opensSel = ap.locator('[data-testid="carryover-opens"]');
+  check('the window setting renders beside the other two', (await opensSel.count()) === 1,
+    `${await opensSel.count()} control(s)`);
+  await opensSel.selectOption('1').catch(() => {});
+  await ap.locator('[data-testid="carryover-save"]').click().catch(() => {});
+  await ap.waitForTimeout(1500);
+  const opensTxt = (await ap.locator('[data-testid="carryover-opens-date"]').textContent().catch(() => '')) || '';
+  // THE DATE IS RESOLVED FOR THE YEAR ON SCREEN, and the line says which year that is. The first
+  // draft of this clause expected the CURRENT year here and went red: the default view is the
+  // retrospective one (carrying LAST year into this), so its window opened a year ago. A stale
+  // date is only safe because the sentence names its own year — asserted, not assumed.
+  check('  …and saving it shows the RESOLVED date for the year on screen',
+    opensTxt.includes(`1 December ${LAST_YEAR}`) && opensTxt.includes(String(LAST_YEAR)),
+    `"${opensTxt.trim().slice(0, 74)}"`);
+  check('  …written through to the column', (await prisma.group.findUnique({ where: { id: ZZ_GROUP }, select: { leave_carryover_opens_months_before: true } }).catch(() => null))?.leave_carryover_opens_months_before === 1,
+    'the screen agreeing with itself is not the test');
+
+  // THE YEAR THAT HAS NOT ENDED — the one the feature exists for. Same screen, window open then
+  // shut, so the pair proves the banner tracks the SETTING and not just the calendar.
+  await ap.getByRole('button', { name: String(THIS_YEAR + 1), exact: true }).click().catch(() => {});
+  await ap.waitForTimeout(2500);
+  const opensNext = (await ap.locator('[data-testid="carryover-opens-date"]').textContent().catch(() => '')) || '';
+  check(`  …and it TRACKS the year: ${THIS_YEAR} resolves to 1 December ${THIS_YEAR}`,
+    opensNext.includes(`1 December ${THIS_YEAR}`) && opensNext.includes(String(THIS_YEAR)),
+    `"${opensNext.trim().slice(0, 74)}" — a constant would have passed the clause above`);
+  check(`  …so ${THIS_YEAR} can be carried TODAY, before it has ended`,
+    (await ap.locator('[data-testid="carryover-not-open"]').count()) === 0,
+    'the open window is the feature; a banner here would mean it changed nothing');
+  await opensSel.selectOption('0').catch(() => {});
+  await ap.locator('[data-testid="carryover-save"]').click().catch(() => {});
+  await ap.waitForTimeout(2500);
+  const notOpen = (await ap.locator('[data-testid="carryover-not-open"]').textContent().catch(() => '')) || '';
+  check(`  …and shutting the window brings the banner back, NAMING the date`,
+    notOpen.includes(`1 January ${THIS_YEAR + 1}`),
+    `"${notOpen.trim().slice(0, 80)}"`);
+  const misBanner = (await ap.locator('[data-testid="carryover-mismatch-banner"]').textContent().catch(() => '')) || '';
+  check('a mismatch after an early apply is shown at the TOP of the tab, not only on the row',
+    misBanner.trim().length > 0 && /1\b/.test(misBanner),
+    `"${misBanner.trim().slice(0, 80)}" — Juniper's row changed under the carry-over`);
+  check('  …and the row still carries its own flag too',
+    (await ap.locator(`[data-testid="carryover-row-${J.id}"] [data-testid="carryover-mismatch"]`).count()) === 1,
+    'the banner summarises; the row is where the admin acts');
 
   await actx.close();
   } catch (e) {
