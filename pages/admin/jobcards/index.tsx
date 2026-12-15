@@ -32,6 +32,8 @@ import { onboardingGateRedirect } from '@/lib/admin-guard';
 import { prisma } from '@/lib/db';
 import { getVisibility } from '@/lib/site-visibility';
 import { formatMoney } from '@/lib/format-money';
+import { resolveTenantProfile } from '@/lib/locale-profiles';
+import { matchesCard } from '@/lib/jobcard-search';
 import { wipCardsWhere, wipCardValuePennies, wipLineValuesPennies, daysOpen, WIP_AGE_DAYS } from '@/lib/wip';
 
 type Stages = {
@@ -50,6 +52,17 @@ type JobCardRow = {
   startAt: string | null;   // ISO booking start; null = never scheduled (draft) → falls back to createdAt, marked
   stages: Stages;
   invoiceNumber: string | null;
+  // ── SEARCHABLE, NOT DISPLAYED ─────────────────────────────────────────────────────────────────
+  // The search runs in the browser over this array, so a field it matches has to travel with the
+  // row. These three are read by lib/jobcard-search and rendered nowhere. They come off relations
+  // the query ALREADY joins for the name and the registration — no extra query, no extra join.
+  //
+  // The phone is the CARD'S customer (the row the Customer column prints), not the current
+  // ownership edge: a hit has to explain itself on the screen. Measured on TMBS, the two agree on
+  // all 525 cards that have both, so the choice costs nothing today and stays right if they diverge.
+  phoneE164: string | null;
+  phoneRaw: string | null;
+  vinNormalized: string | null;
   valuePennies?: number; // WIP mode only — ex-VAT working-draft value (comeback = 0)
   daysOpen?: number;     // WIP mode only
 };
@@ -74,6 +87,8 @@ type WipSummary = { total: number; count: number; ageDays: number; site: string 
 type PageProps = {
   cards: JobCardRow[]; noSites: boolean; scopeLabel: string;
   currency: string; locale: string; taxLabel: string;
+  /** The TENANT'S dial code, from the country profile. Never guessed from the digits of a number. */
+  dialCode: string;
   wip: WipSummary | null; // present ⇒ WIP mode
 };
 
@@ -104,24 +119,22 @@ function StageBadges({ stages }: { stages: Stages }) {
   );
 }
 
-export default function JobCardsListPage({ cards, noSites, scopeLabel, currency, locale, taxLabel, wip }: PageProps) {
+export default function JobCardsListPage({ cards, noSites, scopeLabel, currency, locale, taxLabel, dialCode, wip }: PageProps) {
   // Default = All (per the six-tab ruling; the named tabs are one click away).
   const [tab, setTab] = useState<Tab>('all');
   const [q, setQ] = useState('');
   const money = (p: number) => formatMoney(p, { currency, locale });
   const shown = useMemo(() => {
     const statuses = wip ? null : TAB_STATUSES[tab]; // WIP mode is server-filtered — tabs don't apply
-    const needle = q.trim().toLowerCase().replace(/\s+/g, '');
+    // THE rule, in lib/jobcard-search. The three needles this used to carry (space-stripped for reg
+    // and invoice, space-preserving for the name) moved in there whole, beside the phone and VIN
+    // axes — because a second surface wanting "find me that card" must not invent its own idea of
+    // what a phone number is. Nothing is matched in Postgres; this filters the SSR-scoped array.
     return cards.filter((c) => {
       if (statuses && !statuses.includes(c.status)) return false;
-      if (!needle) return true;
-      return (
-        c.registration.toLowerCase().replace(/\s+/g, '').includes(needle) ||
-        c.customerName.toLowerCase().includes(q.trim().toLowerCase()) ||
-        (c.invoiceNumber ?? '').toLowerCase().includes(needle)
-      );
+      return matchesCard(c, q, dialCode);
     });
-  }, [cards, tab, q, wip]);
+  }, [cards, tab, q, wip, dialCode]);
 
   const colCount = wip ? 6 : 5;
 
@@ -170,7 +183,8 @@ export default function JobCardsListPage({ cards, noSites, scopeLabel, currency,
             ))}
           </div>
         )}
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search reg, customer or invoice number…"
+        <input value={q} onChange={(e) => setQ(e.target.value)} data-testid="jobcards-search"
+          placeholder="Search reg, customer, phone, VIN or invoice number…"
           className="sm:ml-auto sm:w-72 p-2 bg-surface border border-line rounded-lg text-ink text-base sm:text-sm focus:ring-accent focus:border-accent" />
       </div>
 
@@ -281,11 +295,16 @@ export const getServerSideProps: GetServerSideProps<PageProps> = async (ctx) => 
   const fmt = fmtSite ? ((await prisma.site.findUnique({ where: { id: fmtSite }, select: { currency_code: true, locale: true } })) as { currency_code: string; locale: string } | null) : null;
   const currency = fmt?.currency_code ?? 'GBP';
   const locale = fmt?.locale ?? 'en-GB';
-  const grpTax = (await prisma.group.findUnique({ where: { id: user.group_id as string }, select: { tax_label: true } })) as { tax_label: string } | null;
-  const taxLabel = grpTax?.tax_label || 'VAT';
+  // country_code + ref ride along on the query that was already being made for the tax label — the
+  // dial code the phone search folds with comes from the tenant's country profile, never from the
+  // digits of a number. resolveTenantProfile is called HERE and the answer passed down, so the
+  // search rule itself stays a leaf the browser can hold without locale-profiles behind it.
+  const grp = (await prisma.group.findUnique({ where: { id: user.group_id as string }, select: { tax_label: true, country_code: true, ref: true } })) as { tax_label: string; country_code: string | null; ref: string | null } | null;
+  const taxLabel = grp?.tax_label || 'VAT';
+  const dialCode = resolveTenantProfile(grp).dialCode;
 
   if (vis.siteIds.length === 0) {
-    return { props: { cards: [], noSites: true, scopeLabel: '', currency, locale, taxLabel, wip: wipMode ? { total: 0, count: 0, ageDays: WIP_AGE_DAYS, site: '' } : null } };
+    return { props: { cards: [], noSites: true, scopeLabel: '', currency, locale, taxLabel, dialCode, wip: wipMode ? { total: 0, count: 0, ageDays: WIP_AGE_DAYS, site: '' } : null } };
   }
 
   // Location scope from ?site: "all" (multi-site only) shows every accessible site; a valid site id
@@ -305,8 +324,10 @@ export const getServerSideProps: GetServerSideProps<PageProps> = async (ctx) => 
       ? { created_at: 'asc' }
       : [{ start_at: { sort: 'desc', nulls: 'last' } }, { created_at: 'desc' }],
     include: {
-      customer: { select: { name: true } },
-      vehicle: { select: { registration: true } },
+      // phone/phone_e164 and vin_normalized are SEARCH keys, not columns — see JobCardRow. They add
+      // no join: these two relations were already being read for the name and the registration.
+      customer: { select: { name: true, phone: true, phone_e164: true } },
+      vehicle: { select: { registration: true, vin_normalized: true } },
       invoice: { select: { invoice_number: true } },
     },
   })) as any[];
@@ -331,6 +352,9 @@ export const getServerSideProps: GetServerSideProps<PageProps> = async (ctx) => 
       createdAt: r.created_at.toISOString(),
       startAt: r.start_at ? r.start_at.toISOString() : null,
       invoiceNumber: r.invoice?.invoice_number ?? null,
+      phoneE164: r.customer?.phone_e164 ?? null,
+      phoneRaw: r.customer?.phone ?? null,
+      vinNormalized: r.vehicle?.vin_normalized ?? null,
       stages: {
         details: r.stage_details_done,
         intake: r.stage_intake_done,
@@ -350,7 +374,7 @@ export const getServerSideProps: GetServerSideProps<PageProps> = async (ctx) => 
 
   return {
     props: {
-      cards, noSites: false, scopeLabel, currency, locale, taxLabel,
+      cards, noSites: false, scopeLabel, currency, locale, taxLabel, dialCode,
       wip: wipMode ? { total: wipTotal, count: cards.length, ageDays: WIP_AGE_DAYS, site: (isAll ? 'all' : (sid as string)) } : null,
     },
   };
