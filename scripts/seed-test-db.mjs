@@ -70,7 +70,7 @@ export const MARKER = 'ZZSEED';
 
 const ZZ_GROUP = 'c75ac44e-250a-4c90-98ba-a8326e98dad5';
 const ZZUS_REF = 'US-GD2175';
-const ZZNV_REF = 'GB-GD2601';            // a ref no production sequence has reached; see below
+const ZZNV_REF = 'GB-GDZZNV';            // a ref the sequence CANNOT emit; see below
 const FIXTURE_PASSWORD = 'GateGarage!2026';
 const ZZNV_OWNER = 'owner@zznvmotors.test';
 
@@ -503,9 +503,22 @@ try {
   // not-registered half of the pricing, invoice and document code has no subject here. ZZ cannot be
   // that tenant: its own gates assert VAT lines and a 20% rate.
   //
-  // THE REF IS CHOSEN ABOVE THE PRODUCTION SEQUENCE, not inside it. group_ref_seq starts at 1965
-  // and production has reached the 3400s; GB-GD2601 is unused on both databases today, and a seed
-  // that pinned a ref the live sequence has already issued would name a real garage.
+  // ── THE REF IS SHAPED SO THE SEQUENCE CANNOT EMIT IT ────────────────────────────────────────
+  // The first draft used GB-GD2601 and the header claimed it was "above the production sequence"
+  // and "unused on both databases". Both were invented. group_ref_seq starts at 1965 and production
+  // runs into the 3400s, so 2601 is INSIDE the live range — and this script cannot read production,
+  // so "unused there" was a claim about a database I have never seen. For all the evidence here,
+  // 2601 belongs to a real garage, and the seed would have pinned a customer's ref onto a fixture.
+  //
+  // So the suffix is chosen to be IMPOSSIBLE rather than merely distant. Group.ref defaults to
+  // `'GB-GD' || nextval('group_ref_seq')`, which can only ever append DIGITS; a suffix carrying
+  // letters is therefore unreachable by the sequence at any point in the future, where a bigger
+  // number is only unreached so far. A distance is a bet on growth; a shape is not.
+  //
+  // The GB prefix STAYS because lib/locale-profiles reads `ref.slice(0, 2)` as the country, and
+  // this is a GB tenant. Nothing anywhere parses the suffix as a number (checked: the only other
+  // reader is pages/api/onboarding/country.ts, which rewrites the first two characters and keeps
+  // `.slice(2)` verbatim), so letters there break nothing.
   const existingNv = await prisma.group.findFirst({ where: { ref: ZZNV_REF }, select: { id: true } });
   const nvId = existingNv?.id ?? ID.zznvGroup;
   await prisma.group.upsert({
