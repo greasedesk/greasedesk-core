@@ -32,6 +32,7 @@ import './_gate-preflight.mjs';
 const { gatePrisma, describeError, declineToRun, gateOrigin, serverReady, ZZ_GROUP, zzSite } =
   await import('./_gate-preflight.mjs');
 import './_ts.mjs';
+const { keyRegex } = await import('../lib/anchored-match.ts');
 import { readFileSync } from 'fs';
 const { chromium } = await import('/Users/hugh/Developer/greasedesk-core/node_modules/playwright-core/index.mjs');
 
@@ -636,8 +637,10 @@ try {
   // asserts the PROPERTY rather than waiting for a fixture that cannot exist.
   console.log(`  · no foreign CostPerson on this database${foreign ? '' : ' — the direct cross-tenant call is replaced by the scoping clause below'}`);
   const runSrc = prose(read('lib/leave-carryover-run.ts'));
-  const ownership = /findFirst\(\{\s*\n?\s*where: \{ id: args\.costPersonId, group_id: args\.groupId \}/.test(runSrc)
-    || /where: \{ id: args\.costPersonId, group_id: args\.groupId \}/.test(runSrc);
+  // The `findFirst({ where: …` alternative that used to sit here was redundant: the looser pattern
+  // below is a superset of it, so the `||` could never change the answer.
+  // @anchored-ok: a whole Prisma WHERE clause naming two arguments, not a key:value pair
+  const ownership = /where: \{ id: args\.costPersonId, group_id: args\.groupId \}/.test(runSrc);
   check('a named person is re-read INSIDE the tenant before anything is written',
     ownership, ownership ? 'the ownership check names group_id, so a foreign id cannot reach a write' : 'no group-scoped ownership read found in applyCarryover');
   // And every read the runner makes is group-scoped: a bare findMany on the carry table would
@@ -777,7 +780,7 @@ try {
 
   // ── 11. THE MODEL IS IN THE MANIFEST ─────────────────────────────────────────────────────────
   const man = read('lib/tenant-manifest.ts');
-  check('LeaveCarryOver is declared on both manifest axes', /LeaveCarryOver:\s*TENANT\(/.test(prose(man)),
+  check('LeaveCarryOver is declared on both manifest axes', keyRegex('LeaveCarryOver', 'TENANT(').test(prose(man)),
     'a model missing from the manifest is invisible to export and purge');
 
 } catch (e) {

@@ -38,7 +38,14 @@ const out = [];
 const check = (n, ok, d = '') => { out.push(ok ? 'P' : 'F'); console.log(`${ok ? '✓' : '✗'} ${n}${d ? `  — ${d}` : ''}`); };
 
 const NOW = new Date();
-const MONTH_START = new Date(Date.UTC(NOW.getUTCFullYear(), NOW.getUTCMonth(), 1));
+/**
+ * revenue-period-gate:45's OWN window, copied as the literal it is: `new Date('2026-08-01')`. The
+ * first version of this gate used the first of the CURRENT month, reasoning that "paid in a closed
+ * month" was the property. That predicate is weaker than the gate's, so this clause went green while
+ * revenue-period-gate carried on throwing "no ZZ invoice paid before the current month" — a health
+ * check certifying a database its dependant rejects. If that gate's window moves, this moves with it.
+ */
+const REVENUE_WINDOW_FROM = new Date('2026-08-01');
 
 try {
   // ── THE TENANTS, WHICH ARE A DIFFERENT SCRIPT'S JOB ─────────────────────────────────────────
@@ -66,6 +73,17 @@ try {
   check('a non-comeback WIP card', wip > 0, `${wip} — wip-derivation-gate asks for this one by name; a comeback values at £0`);
   const quoted = await prisma.jobCard.count({ where: { group_id: ZZ, status: 'quoted', quoteVersions: { some: {} } } });
   check('a quoted card with a quote on it', quoted > 0, `${quoted} — quote-invoice-sms-gate needs the Quote tab open`);
+  // TWO OF THEM, differing in REACHABILITY. quote-invoice-sms-gate needs a textable owner for the
+  // recipient assertions AND an unreachable one for the hand-over branch, and `card ?? textCard`
+  // means one card satisfying both halves is not enough — it throws for want of the second.
+  const textable = await prisma.jobCard.count({
+    where: { group_id: ZZ, status: 'quoted', quoteVersions: { some: {} }, customer: { phone_e164: { not: null } } },
+  });
+  const unreachable = await prisma.jobCard.count({
+    where: { group_id: ZZ, status: 'quoted', quoteVersions: { some: {} }, customer: { phone_e164: null, email: null } },
+  });
+  check('  …one whose owner is textable AND one who is not', textable > 0 && unreachable > 0,
+    `${textable} textable, ${unreachable} hand-over — the gate needs both branches`);
   const withPhotos = await prisma.jobCard.count({ where: { group_id: ZZ, photos: { some: {} } } });
   check('a card carrying photos', withPhotos > 0, `${withPhotos} — photo-partition-gate reads the r2_key off one`);
 
@@ -77,6 +95,15 @@ try {
     `${issued} — "no issued ZZ invoice with lines" is the sentence four gates print`);
   check('  …and more than one, so a gate that mutates one leaves another', issued > 1,
     `${issued} — refund and credit-note gates each take one and write to it`);
+  // NOT DATED TODAY. counter-payment-gate wants one "issued on or before" a month boundary it picks
+  // itself, and threw against a seed that stamped them with the day it ran. Seven days is the
+  // loosest form of the rule that still fails a seed dated today.
+  const weekAgo = new Date(NOW.getTime() - 7 * 86_400_000);
+  const backdated = await prisma.invoice.count({
+    where: { group_id: ZZ, status: 'issued', series: 'chargeable', lines: { some: {} }, date_issued: { lt: weekAgo } },
+  });
+  check('  …and at least one issued more than a week ago', backdated > 0,
+    `${backdated} — counter-payment-gate selects on the issue date, not just the state`);
 
   // THE CLOSED MONTH IS THE POINT, not the paid flag. revenue-period-gate takes the invoice's own
   // paid month as the closed month under test, so one paid today proves nothing: "closed" and
@@ -84,13 +111,24 @@ try {
   const closed = await prisma.invoice.findFirst({
     where: {
       group_id: ZZ, status: 'paid', series: 'chargeable', lines: { some: {} },
-      OR: [{ date_paid: { lt: MONTH_START } }, { AND: [{ date_paid: null }, { paid_at: { lt: MONTH_START } }] }],
+      OR: [{ date_paid: { lt: REVENUE_WINDOW_FROM } }, { AND: [{ date_paid: null }, { paid_at: { lt: REVENUE_WINDOW_FROM } }] }],
     },
-    select: { invoice_number: true, date_paid: true },
+    select: { id: true, invoice_number: true, date_paid: true, amount_paid_pennies: true },
   });
-  check('an invoice paid BEFORE the first of this month', !!closed,
+  check(`an invoice paid before ${REVENUE_WINDOW_FROM.toISOString().slice(0, 10)}`, !!closed,
     closed ? `${closed.invoice_number} paid ${closed.date_paid?.toISOString().slice(0, 10)}`
       : 'none — revenue-period-gate cannot demonstrate a closed month');
+
+  // A PAID FIGURE NEEDS A LEDGER ROW BEHIND IT, and payment-invariant-gate says so platform-wide.
+  // The seed's first version set amount_paid_pennies with no Payment row and taught the suite that
+  // the invariant has exceptions. Asserted here, at the seed's door, and as a SUM rather than a
+  // count: a ledger row for the wrong figure satisfies "one exists" and fails reconciliation.
+  const ledger = closed ? await prisma.payment.aggregate({
+    where: { invoice_id: closed.id, status: 'succeeded' }, _sum: { amount_pennies: true },
+  }) : null;
+  check('  …with a Payment row for exactly that amount', !!closed
+    && (ledger?._sum.amount_pennies ?? null) === closed.amount_paid_pennies,
+    `ledger ${ledger?._sum.amount_pennies ?? 'none'}p vs invoice ${closed?.amount_paid_pennies ?? '—'}p`);
 
   console.log('\n— the thread, and the people —');
   const thread = await prisma.messageThread.findFirst({ where: { group_id: ZZ }, select: { vehicle_id: true } });

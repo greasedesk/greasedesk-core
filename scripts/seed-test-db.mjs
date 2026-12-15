@@ -91,13 +91,28 @@ const ID = {
   cardWip: '5eed0030-0000-4000-8000-000000000001',
   cardQuoted: '5eed0030-0000-4000-8000-000000000002',
   cardPhotos: '5eed0030-0000-4000-8000-000000000003',
+  cardQuotedNoPhone: '5eed0030-0000-4000-8000-000000000007',
+  customerNoPhone: '5eed0020-0000-4000-8000-000000000002',
+  vehicleNoPhone: '5eed0021-0000-4000-8000-000000000002',
+  ownershipNoPhone: '5eed0022-0000-4000-8000-000000000002',
+  quoteNoPhone: '5eed0032-0000-4000-8000-000000000002',
+  payment: '5eed0042-0000-4000-8000-000000000001',
   cardInvA: '5eed0030-0000-4000-8000-000000000004',
   cardInvB: '5eed0030-0000-4000-8000-000000000005',
   cardInvC: '5eed0030-0000-4000-8000-000000000006',
   quote: '5eed0032-0000-4000-8000-000000000001',
   photoA: '5eed0033-0000-4000-8000-000000000001',
   photoB: '5eed0033-0000-4000-8000-000000000002',
-  invA: '5eed0040-0000-4000-8000-000000000001',
+  // MEASURED, NOT INVENTED. consent-reach-gate, pay-refusal-gate and pay-predicate-gate each open
+  // with `const INV = 'b5c2ccd2-…'` and look the standing ZZ invoice up BY THAT ID. The first draft
+  // of this seed minted its own ids and the three of them carried on failing — two on
+  // `null.vatRegistered`, one declining — because a fixture at a different id is not the fixture
+  // they name. provision-test-tenants learned this about logins ("83 gates hardcode
+  // owner@zzgategarage.test… those strings ARE the contract"); this is the same lesson about rows.
+  invA: 'b5c2ccd2-7b07-40e7-9228-067b25171750',
+  // The id the first draft used for invA, kept so a re-run REMOVES it rather than leaving a seventh
+  // invoice nobody asked for on ZZ. A superseded pinned id is still a row.
+  invASuperseded: '5eed0040-0000-4000-8000-000000000001',
   invB: '5eed0040-0000-4000-8000-000000000002',
   invC: '5eed0040-0000-4000-8000-000000000003',
   thread: '5eed0050-0000-4000-8000-000000000001',
@@ -122,8 +137,25 @@ const event = (n) => `5eed0061-0000-4000-8000-0000000000${String(n).padStart(2, 
  * seed in a later month moves it forward, which is the behaviour an idempotent seed should have.
  */
 const NOW = new Date();
-const MONTH_START = new Date(Date.UTC(NOW.getUTCFullYear(), NOW.getUTCMonth(), 1));
-const LAST_MONTH = new Date(Date.UTC(NOW.getUTCFullYear(), NOW.getUTCMonth() - 1, 15));
+/**
+ * ISSUED, BUT NOT TODAY. counter-payment-gate selects an issued unpaid invoice "issued on or before"
+ * a month boundary it works out itself, and threw `no issued unpaid ZZ invoice with lines issued on
+ * or before 2026-12-12` against a seed that dated both of them the day it ran. Forty-five days back
+ * puts them clear of any month boundary a gate is likely to pick without pinning a literal.
+ */
+const ISSUED_ON = new Date(NOW.getTime() - 45 * 86_400_000);
+/**
+ * PAID BEFORE AUGUST 2026 — and this one IS a literal, because the gate's own window is.
+ * revenue-period-gate:45 reads `const NOW_FROM = new Date('2026-08-01')`: a FIXED window, not the
+ * current month. The first draft dated this invoice to last month and reasoned about "a closed
+ * month", which is the right idea and the wrong boundary — the gate went on failing while
+ * gate-db-health-gate, which had substituted its own month start into the same predicate, passed.
+ * A health check that asserts something weaker than its dependant is worse than no health check.
+ *
+ * Coupled on purpose: if revenue-period-gate's window moves, this date and the health gate's clause
+ * move with it. The comment in both places names the other.
+ */
+const PAID_ON = new Date('2026-07-15T00:00:00.000Z');
 
 const say = (s = '') => console.log(s);
 const made = [];
@@ -233,6 +265,38 @@ try {
   });
   note('Customer + Vehicle + edge', 3, 'ZZ');
 
+  // ── AND A CUSTOMER WHO CANNOT BE TEXTED ─────────────────────────────────────────────────────
+  // quote-invoice-sms-gate needs TWO cards, not one: a sendable card with an open quote whose owner
+  // is textable (the recipient assertions) AND one whose owner is NOT (the hand-over branch, where
+  // the link is given over by hand because there is nowhere to send it). The first draft read that
+  // requirement as one card and the gate carried on throwing "no ZZ card that is sendable, has an
+  // open Quote tab, and is textable" — it had found the textable one and nothing for the other half.
+  //
+  // NO phone, NO phone_e164 and NO email: reachability has to come back not-ok for every channel,
+  // and a customer with a raw phone and no E.164 is a DIFFERENT state (unknown, not absent).
+  await prisma.customer.upsert({
+    where: { id: ID.customerNoPhone },
+    update: { name: `${MARKER} Unreachable Customer`, phone: null, phone_e164: null, email: null },
+    create: {
+      id: ID.customerNoPhone, group_id: ZZ_GROUP, site_id: zzSite.id,
+      name: `${MARKER} Unreachable Customer`, address: '2 Seed Row, Gate Town, GT1 1ZZ',
+    },
+  });
+  await prisma.vehicle.upsert({
+    where: { id: ID.vehicleNoPhone },
+    update: { make: 'Seed', model: 'Handover' },
+    create: {
+      id: ID.vehicleNoPhone, group_id: ZZ_GROUP, registration: 'ZZSEED2', registration_normalized: 'ZZSEED2',
+      make: 'Seed', model: 'Handover', year: 2017,
+    },
+  });
+  await prisma.vehicleOwnership.upsert({
+    where: { id: ID.ownershipNoPhone },
+    update: { is_current: true },
+    create: { id: ID.ownershipNoPhone, vehicle_id: ID.vehicleNoPhone, customer_id: ID.customerNoPhone, is_current: true },
+  });
+  note('unreachable Customer + car', 3, 'ZZ');
+
   // ── SIX CARDS, BECAUSE AN INVOICE OWNS ITS CARD ─────────────────────────────────────────────
   // Invoice.job_card_id is @unique: one invoice per card, always. So the three STANDING cards the
   // gates read (a WIP one, a quoted-and-sendable one, one with photos) cannot also be the three
@@ -242,23 +306,26 @@ try {
   // is_comeback FALSE on every one: wip-derivation-gate asks for a NON-comeback WIP card by name,
   // and a comeback values at £0 by design.
   const card = async (id, status, label, extra = {}) => {
+    const { customer_id = ID.customer, vehicle_id = ID.vehicle, ...rest } = extra;
     await prisma.jobCard.upsert({
       where: { id },
-      update: { status, garage_notes: `${MARKER} — ${label}`, ...extra },
+      update: { status, garage_notes: `${MARKER} — ${label}`, ...rest },
       create: {
-        id, group_id: ZZ_GROUP, site_id: zzSite.id, customer_id: ID.customer, vehicle_id: ID.vehicle,
+        id, group_id: ZZ_GROUP, site_id: zzSite.id, customer_id, vehicle_id,
         status, is_comeback: false, vat_rate: 20, odometer_in: 54_000,
-        garage_notes: `${MARKER} — ${label}`, ...extra,
+        garage_notes: `${MARKER} — ${label}`, ...rest,
       },
     });
   };
   await card(ID.cardWip, 'in_progress', 'standing WIP card, not a comeback');
   await card(ID.cardQuoted, 'quoted', 'standing sendable card with an open quote');
+  await card(ID.cardQuotedNoPhone, 'quoted', 'standing sendable card whose owner cannot be texted',
+    { customer_id: ID.customerNoPhone, vehicle_id: ID.vehicleNoPhone });
   await card(ID.cardPhotos, 'in_progress', 'standing card carrying photos');
   await card(ID.cardInvA, 'invoiced', 'carries the issued invoice');
   await card(ID.cardInvB, 'invoiced', 'carries the open invoice');
   await card(ID.cardInvC, 'paid', 'carries the invoice paid last month');
-  note('JobCard', 6, 'ZZ');
+  note('JobCard', 7, 'ZZ');
 
   // Lines on the WIP and quoted cards, so a card that is "in progress" has work on it and the
   // quote has something to be a quote FOR. unit_cost is set: wip-derivation values a card from it.
@@ -267,6 +334,7 @@ try {
     [item(2), ID.cardWip, 'part', `${MARKER} sensor`, 1, 48, 22],
     [item(3), ID.cardQuoted, 'labour', `${MARKER} cambelt and water pump`, 4, 60, 30],
     [item(4), ID.cardQuoted, 'part', `${MARKER} cambelt kit`, 1, 180, 95],
+    [item(8), ID.cardQuotedNoPhone, 'labour', `${MARKER} brakes all round`, 3, 60, 28],
     [item(5), ID.cardInvA, 'labour', `${MARKER} service`, 1, 120, 55],
     [item(6), ID.cardInvB, 'labour', `${MARKER} service`, 1, 120, 55],
     [item(7), ID.cardInvC, 'labour', `${MARKER} service`, 1, 120, 55],
@@ -298,7 +366,17 @@ try {
       vat_registered: true, tax_label: 'VAT', note: `${MARKER} standing open quote`,
     },
   });
-  note('QuoteVersion (open)', 1, 'ZZ');
+  await prisma.quoteVersion.upsert({
+    where: { id: ID.quoteNoPhone },
+    update: { status: 'sent', note: `${MARKER} standing open quote, handed over by hand` },
+    create: {
+      id: ID.quoteNoPhone, group_id: ZZ_GROUP, job_card_id: ID.cardQuotedNoPhone, version: 1,
+      status: 'sent', net_pennies: 18_000, vat_pennies: 3_600, gross_pennies: 21_600,
+      vat_registered: true, tax_label: 'VAT', note: `${MARKER} standing open quote, handed over by hand`,
+      sent_to: null,   // NOWHERE TO SEND IT — that is the branch this card exists for
+    },
+  });
+  note('QuoteVersion (open)', 2, 'ZZ');
 
   // ── PHOTOS ──────────────────────────────────────────────────────────────────────────────────
   // photo-partition-gate needs a ZZ card with photos to assert the R2 key is tenant-partitioned.
@@ -318,6 +396,20 @@ try {
   }
   note('JobCardPhoto', 2, 'ZZ');
 
+  // ── THE ROW A PREVIOUS VERSION OF THIS SCRIPT PINNED, REMOVED FIRST ─────────────────────────
+  // invA moved to the id three gates name. The id it used before is still a row on ZZ until
+  // something removes it, and it is attached to the SAME card — so the new invoice cannot even be
+  // written while it is there: Invoice.job_card_id is @unique and the upsert failed P2002 on it.
+  // This ran at the end of the script when it was first written, which is the one place it could
+  // not work. Before the invoices, lines first.
+  const superseded = await prisma.invoice.findUnique({ where: { id: ID.invASuperseded }, select: { id: true } });
+  if (superseded) {
+    await prisma.invoiceLine.deleteMany({ where: { invoice_id: ID.invASuperseded } });
+    await prisma.payment.deleteMany({ where: { invoice_id: ID.invASuperseded } });
+    await prisma.invoice.delete({ where: { id: ID.invASuperseded } });
+    say('  removed 1 superseded invoice this script pinned under its previous id');
+  }
+
   // ── THREE INVOICES, ALL series `chargeable` ─────────────────────────────────────────────────
   // A: issued, with lines, nothing received — this is BOTH "an issued invoice with lines" and "an
   //    open invoice", which in this schema are the same row: status `issued` with no amount_paid.
@@ -329,12 +421,19 @@ try {
   const invoice = async ({ id, cardId, seq, status, paid }) => {
     await prisma.invoice.upsert({
       where: { id },
-      update: { status, amount_paid_pennies: paid ? 14_400 : null },
+      // THE UPDATE BRANCH CARRIES THE DATES TOO. It did not, and a re-run after the dates were
+      // corrected left every existing invoice on its original day — idempotent in the sense that
+      // nothing was created, and wrong in the sense that nothing was fixed either.
+      update: {
+        status, amount_paid_pennies: paid ? 14_400 : null,
+        issued_at: paid ? PAID_ON : ISSUED_ON, date_issued: paid ? PAID_ON : ISSUED_ON,
+        paid_at: paid ? PAID_ON : null, date_paid: paid ? PAID_ON : null,
+      },
       create: {
         id, group_id: ZZ_GROUP, site_id: zzSite.id, job_card_id: cardId,
         status, series: 'chargeable', sequence_value: seq, invoice_number: `${MARKER}-${seq}`,
-        issued_at: paid ? LAST_MONTH : NOW, date_issued: paid ? LAST_MONTH : NOW,
-        paid_at: paid ? LAST_MONTH : null, date_paid: paid ? LAST_MONTH : null,
+        issued_at: paid ? PAID_ON : ISSUED_ON, date_issued: paid ? PAID_ON : ISSUED_ON,
+        paid_at: paid ? PAID_ON : null, date_paid: paid ? PAID_ON : null,
         amount_paid_pennies: paid ? 14_400 : null,
         payment_method_id: paid ? ID.payMethod : null,
         payment_method_snapshot: paid ? `${MARKER} Card (instant)` : null,
@@ -368,6 +467,25 @@ try {
   }
   note('InvoiceLine', 3, 'ZZ');
 
+  // ── THE LEDGER ROW BEHIND THE PAID FIGURE ───────────────────────────────────────────────────
+  // payment-invariant-gate: "nothing carries a paid figure without a ledger row to justify it", and
+  // it named ZZSEED-9003. It was right. An invoice carrying amount_paid_pennies with no Payment row
+  // is the shape a reconciliation is supposed to make impossible, and seeding it taught the suite
+  // that the invariant has exceptions. The amount MATCHES the invoice exactly — 14_400 in both
+  // places, from the one line of £120 + £24 VAT — because a ledger row for a different figure would
+  // satisfy the count and fail the sum.
+  await prisma.payment.upsert({
+    where: { id: ID.payment },
+    update: { amount_pennies: 14_400, collected_at: PAID_ON },
+    create: {
+      id: ID.payment, group_id: ZZ_GROUP, invoice_id: ID.invC, site_id: zzSite.id,
+      provider: 'manual', status: 'succeeded', amount_pennies: 14_400, currency: 'GBP',
+      payment_method_id: ID.payMethod, payment_method_snapshot: `${MARKER} Card (instant)`,
+      source_ref: `${MARKER}-payment-9003`, collected_at: PAID_ON, created_by: zzUser?.id ?? null,
+    },
+  });
+  note('Payment', 1, 'ZZ');
+
   // ── A THREAD, WITH A CARD ON ITS CAR ────────────────────────────────────────────────────────
   // messages-tab-gate wants both halves: "no ZZ thread to work against" AND "no ZZ card on that
   // thread's vehicle". The thread is keyed on (group, customer, vehicle) and the standing car above
@@ -377,7 +495,7 @@ try {
     update: { state: 'open' },
     create: {
       id: ID.thread, group_id: ZZ_GROUP, customer_id: ID.customer, vehicle_id: ID.vehicle,
-      state: 'open', unread_count: 0, last_message_at: LAST_MONTH, last_message_direction: 'out',
+      state: 'open', unread_count: 0, last_message_at: ISSUED_ON, last_message_direction: 'out',
     },
   });
   note('MessageThread', 1, 'ZZ');
