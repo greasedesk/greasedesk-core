@@ -284,7 +284,13 @@ try {
     `${row(B.id)?.days} (hand-computed: 28 − 26 = 2)`);
   check('  …refuses Cedar, whose allowance was never set', row(C.id)?.refusal === 'noAllowance', String(row(C.id)?.refusal));
   check('  …refuses Dogwood, who left before the new year began', row(D.id)?.refusal === 'leftBeforeYear', String(row(D.id)?.refusal));
-  check('the preview WRITES NOTHING', (await lco.count({ where: { group_id: ZZ_GROUP } })) === 0,
+  // ── SCOPED TO THIS GATE'S OWN PEOPLE, NOT THE TENANT ────────────────────────────────────────
+  // Every count below was `{ group_id: ZZ_GROUP }`. On an empty tenant that is the same set as "the
+  // people this gate planted"; on a tenant with standing staff (scripts/seed-test-db.mjs) it is not,
+  // and the gate reported "7 carried" and went red having found nothing wrong. peopleIds already
+  // tracks every person mkPerson creates, so the gate can name its own population exactly.
+  const mineOnly = () => ({ group_id: ZZ_GROUP, cost_person_id: { in: peopleIds } });
+  check('the preview WRITES NOTHING', (await lco.count({ where: mineOnly() })) === 0,
     'a preview that commits is not a preview');
 
   // APPLY IS REFUSED UNTIL THE YEAR HAS ENDED.
@@ -296,12 +302,19 @@ try {
   check('  …and the refusal NAMES the date it is waiting for', tooSoon?.opensOn === `${THIS_YEAR + 1}-01-01`,
     `${tooSoon?.opensOn} — "not yet" without a date leaves the admin nothing to act on`);
   check('  …and nothing was written by the attempt',
-    (await lco.count({ where: { group_id: ZZ_GROUP } })) === 0);
+    (await lco.count({ where: mineOnly() })) === 0);
 
   const applied = await applyAll(LAST_YEAR);
-  check(`applying ${LAST_YEAR} carries the three eligible people`, applied?.carried === 3,
-    `${applied?.carried ?? applied?.error} carried, ${applied?.refused_count ?? '?'} refused (hand-computed: Alder, Birch, Elm)`);
-  const rowsAfter = await lco.findMany({ where: { group_id: ZZ_GROUP }, select: { cost_person_id: true, days: true, source_balance: true, cap_applied: true, expires_on: true, from_year: true } }).catch(() => []);
+  const rowsAfter = await lco.findMany({ where: mineOnly(), select: { cost_person_id: true, days: true, source_balance: true, cap_applied: true, expires_on: true, from_year: true } }).catch(() => []);
+  // NAMED, not counted. The old clause asserted `carried === 3` — a tenant-wide total that happened
+  // to equal this gate's three while ZZ had no other staff. Asserting WHICH THREE is strictly
+  // stronger: a total of three is satisfied by any three people, and the hand-computed expectation
+  // was always Alder, Birch and Elm specifically.
+  const carriedMine = [A, B, C, D, E].filter((x) => rowsAfter.some((r) => r.cost_person_id === x.id));
+  check(`applying ${LAST_YEAR} carries the three eligible people`,
+    carriedMine.length === 3 && [A, B, E].every((x) => carriedMine.includes(x)),
+    `${carriedMine.map((x) => x.name.replace(`${MARK} `, '')).join(', ') || applied?.error} `
+    + `(hand-computed: Alder, Birch, Elm) — ${applied?.carried ?? '?'} carried tenant-wide`);
   const dbRow = (id) => rowsAfter.find((r) => r.cost_person_id === id);
   check('  …Alder\'s row holds five days', near(dbRow(A.id)?.days, 5), String(dbRow(A.id)?.days));
   check('  …and freezes the balance it came from and the cap in force',
@@ -310,7 +323,7 @@ try {
   check('  …and the deadline is FROZEN on the row, not recomputed from settings',
     !!dbRow(A.id)?.expires_on && iso(dbRow(A.id).expires_on) === dl(LAST_YEAR, 15),
     `${dbRow(A.id)?.expires_on ? iso(dbRow(A.id).expires_on) : 'absent'} vs expected ${dl(LAST_YEAR, 15)}`);
-  check('  …and exactly three rows exist: Cedar and Dogwood have none',
+  check('  …and exactly three of this gate\u2019s rows exist: Cedar and Dogwood have none',
     rowsAfter.length === 3 && !dbRow(C.id) && !dbRow(D.id),
     `${rowsAfter.length} row(s) — a refusal is an absence of a grant, not a grant of zero`);
 
@@ -326,7 +339,10 @@ try {
   // IDEMPOTENCY.
   const again = await applyAll(LAST_YEAR);
   const rowsTwice = await lco.findMany({ where: { group_id: ZZ_GROUP, cost_person_id: A.id }, select: { days: true } }).catch(() => []);
-  check('running the same year twice carries nobody a second time', again?.carried === 0 && again?.already === 3,
+  // `carried === 0` stays tenant-wide and is still exactly right: NOBODY carried twice, this gate's
+  // people or anyone else's. `already` is a tenant-wide total, so it is asserted as "at least my
+  // three" and the per-person day count below is what pins the rest.
+  check('running the same year twice carries nobody a second time', again?.carried === 0 && (again?.already ?? 0) >= 3,
     `carried=${again?.carried}, already=${again?.already}`);
   check('  …and Alder still has exactly one row of five days',
     rowsTwice.length === 1 && near(rowsTwice[0]?.days, 5), `${rowsTwice.length} row(s) of ${rowsTwice[0]?.days}`);

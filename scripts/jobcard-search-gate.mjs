@@ -336,8 +336,26 @@ try {
     check('  …and the phone search there matches only inside that scope', onlyP(forcedSearch),
       forcedSearch.join(', ') || 'no rows');
   }
-  const zzCards = await prisma.jobCard.count({ where: { group_id: ZZ } });
-  check('ZZ holds exactly the two cards this run planted', zzCards === 2, `${zzCards} card(s)`);
+  // ── SCOPED TO THIS RUN'S OWN FIXTURES, NOT THE TENANT ───────────────────────────────────────
+  // This was `jobCard.count({ where: { group_id: ZZ } }) === 2`, which read as "exactly the two
+  // cards this run planted" and actually asserted that ZZ holds two cards IN TOTAL. Those are the
+  // same sentence only on an empty tenant, and ZZ now carries standing data on purpose
+  // (scripts/seed-test-db.mjs) — so it reported 8 and the gate went red having found nothing wrong.
+  //
+  // The claim worth keeping is that this run planted TWO cards and no more: a third would mean a
+  // duplicate fixture left by a crashed run, and the matches below could then pass on a row this
+  // gate did not place.
+  //
+  // Counted by the vehicle's MODEL, which mk() writes as `${PREFIX} Saloon`. Two things it is not:
+  // not the registration — `ZZ19SRA` and `ZZO19SR` carry no prefix (only the VIN does), and the
+  // first version of this clause counted `registration: { startsWith: PREFIX }` and found ZERO,
+  // which is the clause reporting that it had reached nothing rather than that nothing was wrong;
+  // and not `fix.p.card`/`fix.o.card` — counting the two rows this run just created, by the ids it
+  // created them with, is an oracle agreeing with itself and cannot see a duplicate at all.
+  const mine = await prisma.jobCard.count({
+    where: { group_id: ZZ, vehicle: { is: { model: { startsWith: PREFIX } } } },
+  });
+  check('this run planted exactly two cards, and no duplicate survives', mine === 2, `${mine} ${PREFIX} card(s)`);
 
 } catch (e) {
   check('gate run completed', false, describeError(e).slice(0, 300));

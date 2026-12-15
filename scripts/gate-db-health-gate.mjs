@@ -84,8 +84,28 @@ try {
   });
   check('  …one whose owner is textable AND one who is not', textable > 0 && unreachable > 0,
     `${textable} textable, ${unreachable} hand-over — the gate needs both branches`);
-  const withPhotos = await prisma.jobCard.count({ where: { group_id: ZZ, photos: { some: {} } } });
-  check('a card carrying photos', withPhotos > 0, `${withPhotos} — photo-partition-gate reads the r2_key off one`);
+  // THE HALF THE FIRST VERSION GOT WRONG. It checked reachability and stopped, so it went green
+  // while quote-invoice-sms-gate threw for want of "a card that is sendable, has an open Quote tab,
+  // and is textable". The Quote TAB is the other half: lib/jobcard-tabs:11 makes it reachable only
+  // once Details is complete, a locked chip renders disabled, and quoteTabOpens() asks the real page
+  // whether it is enabled. Both branches need the flag, or neither card is a candidate.
+  const detailsDone = await prisma.jobCard.count({
+    where: { group_id: ZZ, status: 'quoted', quoteVersions: { some: {} }, stage_details_done: true },
+  });
+  check('  …and both have Details complete, so the Quote tab is not locked', detailsDone >= 2,
+    `${detailsDone} of ${quoted} — a locked chip is disabled, and quoteTabOpens() reads isEnabled()`);
+  // NO PHOTO CLAUSE, on purpose. The seed plants none: tenant-export-gate asserts an EXACT photo
+  // count across the tenant over fixtures it makes itself, and any standing row breaks it. Asserted
+  // from the other side instead, below, among the things that must stay absent.
+  const clutch = await prisma.jobCardItem.aggregate({
+    where: {
+      description: 'Clutch replacement',
+      job_card: { is: { group_id: ZZ, status: { in: ['accepted', 'in_progress'] }, is_comeback: false, invoice: { is: null } } },
+    },
+    _sum: { unit_price: true },
+  });
+  check('an uninvoiced WIP line described “Clutch replacement”', Number(clutch._sum.unit_price ?? 0) > 0,
+    `£${Number(clutch._sum.unit_price ?? 0).toFixed(2)} — wip-derivation-gate aggregates on that exact description`);
 
   console.log('\n— the standing invoices, in the three states they are needed in —');
   const issued = await prisma.invoice.count({
@@ -118,6 +138,13 @@ try {
   check(`an invoice paid before ${REVENUE_WINDOW_FROM.toISOString().slice(0, 10)}`, !!closed,
     closed ? `${closed.invoice_number} paid ${closed.date_paid?.toISOString().slice(0, 10)}`
       : 'none — revenue-period-gate cannot demonstrate a closed month');
+
+  // TWO PAID INVOICES, not one. revenue-period-gate picks its primary fixture by the window above
+  // and then throws `need a second ZZ invoice` — it points a payment at another paid invoice to make
+  // site_id disagree. A clause whose subject is two rows disagreeing cannot be satisfied by one row.
+  const paidCount = await prisma.invoice.count({ where: { group_id: ZZ, status: 'paid', series: 'chargeable' } });
+  check('  …and a SECOND paid invoice beside it', paidCount >= 2,
+    `${paidCount} — revenue-period-gate needs another to point a mismatched payment at`);
 
   // A PAID FIGURE NEEDS A LEDGER ROW BEHIND IT, and payment-invariant-gate says so platform-wide.
   // The seed's first version set amount_paid_pennies with no Payment row and taught the suite that
@@ -154,6 +181,20 @@ try {
   check('  …and a job-card line on another tenant', foreignLine > 0,
     `${foreignLine} — quote-line-order-gate declines without one`);
 
+  console.log('\n— the platform rate the pay page cannot render without —');
+  // EVERY VALUE ASSERTED, not just the row's existence. application-fee-gate pins all four, and a
+  // row at the wrong rate would satisfy "one exists" while changing every fee the page quotes.
+  const fee = await prisma.applicationFeeRate.findFirst({
+    where: { group_id: null, country_code: 'GB', currency: 'GBP' },
+    select: { basis_points: true, vat_treatment: true, effective_from: true },
+  });
+  check('the platform GB/GBP application fee rate exists', !!fee,
+    fee ? 'found' : 'none — pay-predicate refuses to invent one, and three pay pages never render');
+  check('  …at 25bp, not_registered, from 2026-08-15', fee?.basis_points === 25
+    && fee?.vat_treatment === 'not_registered'
+    && fee?.effective_from?.toISOString().slice(0, 10) === '2026-08-15',
+    `${fee?.basis_points}bp ${fee?.vat_treatment} from ${fee?.effective_from?.toISOString().slice(0, 10) ?? '—'}`);
+
   console.log('\n— and a tenant that is NOT VAT registered —');
   // is_internal TRUE, not merely vat_registered false. The looser clause was green on the first run
   // and for the wrong reason: the only non-VAT tenant here was GB-GD2490 "Mechanics Unlimited", a
@@ -163,6 +204,19 @@ try {
   const nonVat = await prisma.group.count({ where: { vat_registered: false, is_internal: true } });
   check('a DELIBERATE non-VAT tenant', nonVat > 0,
     `${nonVat} — with none, the whole not-registered half of the pricing code has no subject here`);
+  // A SECOND, DIFFERENT SUBJECT WEARING THE SAME LABEL. Not VAT-REGISTERED (a UK garage below the
+  // threshold) and not ON VAT AT ALL (another tax regime) are different facts in different columns,
+  // and tax-display-gate wants the second one. Both asserted, so neither can stand in for the other.
+  const otherRegime = await prisma.group.findFirst({
+    where: { tax_model: { not: 'vat' } }, select: { ref: true, tax_model: true, tax_label: true },
+  });
+  check('  …and one on another tax REGIME entirely', !!otherRegime,
+    `${otherRegime?.ref ?? 'NONE'} — tax-display-gate selects tax_model != 'vat', which vat_registered does not answer`);
+  // THE LABEL, NOT JUST THE MODEL. lib/tax.ts:90 renders every visible string from tax_label and
+  // reads tax_model only to decide whether the regime is implemented. A tenant with the model moved
+  // and the label left behind reads "Sales Tax" to the code and "VAT" to the user.
+  check('  …whose LABEL agrees with its model', !!otherRegime?.tax_label && !/vat/i.test(otherRegime.tax_label),
+    `tax_model=${otherRegime?.tax_model} but tax_label=${otherRegime?.tax_label ?? 'NULL'}`);
 
   // ── WHAT MUST STILL BE ABSENT ───────────────────────────────────────────────────────────────
   // The seed's restraint is as much a property as its content, and a later edit that "helpfully"
@@ -175,6 +229,9 @@ try {
   check('no car-sale invoice on ZZ', carSales === 0, `${carSales} — historical-sale-gate requires zero`);
   const conns = await prisma.providerConnection.count({ where: { group_id: ZZ } });
   check('no provider connection on ZZ', conns === 0, `${conns} — consent-reach-gate declines on any`);
+  const photos = await prisma.jobCardPhoto.count({ where: { group_id: ZZ } });
+  check('no standing photo on ZZ', photos === 0,
+    `${photos} — tenant-export-gate asserts an EXACT photo count over its own fixtures`);
 } catch (e) {
   check('health check completed', false, describeError(e).slice(0, 300));
 } finally {

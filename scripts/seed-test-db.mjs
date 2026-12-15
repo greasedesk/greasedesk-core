@@ -97,12 +97,14 @@ const ID = {
   ownershipNoPhone: '5eed0022-0000-4000-8000-000000000002',
   quoteNoPhone: '5eed0032-0000-4000-8000-000000000002',
   payment: '5eed0042-0000-4000-8000-000000000001',
+  paymentD: '5eed0042-0000-4000-8000-000000000002',
+  cardInvD: '5eed0030-0000-4000-8000-000000000008',
+  invD: '5eed0040-0000-4000-8000-000000000004',
+  feeRate: '5eed0013-0000-4000-8000-000000000001',
   cardInvA: '5eed0030-0000-4000-8000-000000000004',
   cardInvB: '5eed0030-0000-4000-8000-000000000005',
   cardInvC: '5eed0030-0000-4000-8000-000000000006',
   quote: '5eed0032-0000-4000-8000-000000000001',
-  photoA: '5eed0033-0000-4000-8000-000000000001',
-  photoB: '5eed0033-0000-4000-8000-000000000002',
   // MEASURED, NOT INVENTED. consent-reach-gate, pay-refusal-gate and pay-predicate-gate each open
   // with `const INV = 'b5c2ccd2-…'` and look the standing ZZ invoice up BY THAT ID. The first draft
   // of this seed minted its own ids and the three of them carried on failing — two on
@@ -156,6 +158,14 @@ const ISSUED_ON = new Date(NOW.getTime() - 45 * 86_400_000);
  * move with it. The comment in both places names the other.
  */
 const PAID_ON = new Date('2026-07-15T00:00:00.000Z');
+/**
+ * The SECOND paid invoice, deliberately AFTER revenue-period-gate's window. That gate picks its
+ * primary fixture with `date_paid < 2026-08-01` and then needs "a second ZZ invoice" that is merely
+ * paid, to make a payment's site_id disagree with its invoice's. Dating this one inside the window
+ * too would let the primary selection (orderBy created_at desc) land on either of them, and the
+ * closed-month arithmetic would then depend on insertion order.
+ */
+const PAID_ON_LATER = new Date('2026-09-20T00:00:00.000Z');
 
 const say = (s = '') => console.log(s);
 const made = [];
@@ -238,6 +248,31 @@ try {
   });
   note('GroupBilling', 1, 'ZZ');
 
+  // ── THE PLATFORM'S APPLICATION FEE RATE ─────────────────────────────────────────────────────
+  // NOT A FIGURE I CHOSE. application-fee-gate:186 looks up exactly `group_id: null, GB, GBP` and
+  // then asserts the values one by one: vat_treatment 'not_registered', basis_points 25,
+  // effective_from 2026-08-15. Those four facts ARE the row; the gate is the contract and the
+  // schema's own comment says the same thing in prose — "25 = 0.25%", and "we are not [registered],
+  // so every row today reads not_registered, and that is a fact rather than a placeholder".
+  //
+  // group_id NULL means the PLATFORM DEFAULT rather than a tenant's negotiated rate, which is what
+  // the gate asks for. min_fee_pennies and cap_fee_pennies stay NULL: the schema explains at length
+  // that neither is wanted today, and inventing either would answer a question nobody has asked.
+  //
+  // Four gates were failing for want of this one row — pay-predicate said so outright ("APPFEE: no
+  // application fee rate for GB/GBP … refusing to invent one") and the three pay-page timeouts are
+  // the same cause seen through a selector that never appears.
+  await prisma.applicationFeeRate.upsert({
+    where: { id: ID.feeRate },
+    update: { basis_points: 25, vat_treatment: 'not_registered', effective_from: new Date('2026-08-15T00:00:00.000Z') },
+    create: {
+      id: ID.feeRate, group_id: null, country_code: 'GB', currency: 'GBP',
+      basis_points: 25, min_fee_pennies: null, cap_fee_pennies: null,
+      vat_treatment: 'not_registered', effective_from: new Date('2026-08-15T00:00:00.000Z'),
+    },
+  });
+  note('ApplicationFeeRate 25bp', 1, 'platform (group_id NULL)');
+
   // ── THE STANDING CAR AND ITS OWNER ──────────────────────────────────────────────────────────
   // phone_e164 IS set: "textable" is a property several gates require, and a customer with a raw
   // phone and no E.164 is refused inside sendNotification before any of them can test anything.
@@ -318,14 +353,22 @@ try {
     });
   };
   await card(ID.cardWip, 'in_progress', 'standing WIP card, not a comeback');
-  await card(ID.cardQuoted, 'quoted', 'standing sendable card with an open quote');
+  // stage_details_done TRUE on both quoted cards. lib/jobcard-tabs:11 — "Quote — reachable once
+  // Details complete" — and quote-invoice-sms-gate's quoteTabOpens() drives the real card page and
+  // asks whether the Quote chip is ENABLED. A locked chip is disabled, so with the flag false the
+  // gate found two perfectly sendable cards and rejected both, then threw for want of a card it was
+  // looking straight at. The flag is honest here: these cards have an owner, a car and lines, which
+  // is the minimum the details stage requires.
+  await card(ID.cardQuoted, 'quoted', 'standing sendable card with an open quote',
+    { stage_details_done: true });
   await card(ID.cardQuotedNoPhone, 'quoted', 'standing sendable card whose owner cannot be texted',
-    { customer_id: ID.customerNoPhone, vehicle_id: ID.vehicleNoPhone });
+    { customer_id: ID.customerNoPhone, vehicle_id: ID.vehicleNoPhone, stage_details_done: true });
   await card(ID.cardPhotos, 'in_progress', 'standing card carrying photos');
   await card(ID.cardInvA, 'invoiced', 'carries the issued invoice');
   await card(ID.cardInvB, 'invoiced', 'carries the open invoice');
-  await card(ID.cardInvC, 'paid', 'carries the invoice paid last month');
-  note('JobCard', 7, 'ZZ');
+  await card(ID.cardInvC, 'paid', 'carries the invoice paid before the revenue window');
+  await card(ID.cardInvD, 'paid', 'carries the SECOND paid invoice revenue-period needs');
+  note('JobCard', 8, 'ZZ');
 
   // Lines on the WIP and quoted cards, so a card that is "in progress" has work on it and the
   // quote has something to be a quote FOR. unit_cost is set: wip-derivation values a card from it.
@@ -335,6 +378,13 @@ try {
     [item(3), ID.cardQuoted, 'labour', `${MARKER} cambelt and water pump`, 4, 60, 30],
     [item(4), ID.cardQuoted, 'part', `${MARKER} cambelt kit`, 1, 180, 95],
     [item(8), ID.cardQuotedNoPhone, 'labour', `${MARKER} brakes all round`, 3, 60, 28],
+    // 'Clutch replacement' EXACTLY, and WITHOUT the marker. wip-derivation-gate aggregates
+    // `description: 'Clutch replacement'` on uninvoiced non-comeback WIP cards and requires the sum
+    // to be above zero — it is the work the old cache valued at nothing, and the description is how
+    // the gate finds it. A marker prefix here would be tidier and would match nothing. The CARD
+    // still carries ZZSEED in garage_notes, which is where a reader looks.
+    [item(9), ID.cardWip, 'labour', 'Clutch replacement', 1, 480, 210],
+    [item(10), ID.cardInvD, 'labour', `${MARKER} service`, 1, 120, 55],
     [item(5), ID.cardInvA, 'labour', `${MARKER} service`, 1, 120, 55],
     [item(6), ID.cardInvB, 'labour', `${MARKER} service`, 1, 120, 55],
     [item(7), ID.cardInvC, 'labour', `${MARKER} service`, 1, 120, 55],
@@ -378,23 +428,25 @@ try {
   });
   note('QuoteVersion (open)', 2, 'ZZ');
 
-  // ── PHOTOS ──────────────────────────────────────────────────────────────────────────────────
-  // photo-partition-gate needs a ZZ card with photos to assert the R2 key is tenant-partitioned.
-  // The keys are SHAPED like real ones and point at nothing: no object exists in the bucket, which
-  // is correct — the gate asserts the KEY's partitioning, not that an image downloads.
-  for (const [id, stage, slot] of [[ID.photoA, 'intake', 'front'], [ID.photoB, 'completion', 'rear']]) {
-    await prisma.jobCardPhoto.upsert({
-      where: { id },
-      update: { stage, slot },
-      create: {
-        id, job_card_id: ID.cardPhotos, group_id: ZZ_GROUP, stage, slot,
-        label: `${MARKER} ${stage} ${slot}`, media_type: 'photo',
-        r2_key: `${ZZ_GROUP}/${ID.cardPhotos}/${MARKER}-${stage}-${slot}.jpg`,
-        uploaded_by: zzUser?.id ?? null,
-      },
-    });
-  }
-  note('JobCardPhoto', 2, 'ZZ');
+  // ── NO PHOTOS, AND THAT IS A DECISION ───────────────────────────────────────────────────────
+  // Two JobCardPhoto rows were seeded here and have been removed. tenant-export-gate asserts the
+  // export carries EXACTLY one copyable photo object and EXACTLY one missing one — `res.blobMissing
+  // === 1 && res.blobCount === 1` — counted across the whole tenant, over fixtures it makes itself.
+  // Any standing photo on ZZ breaks it, whether or not the object behind the key exists; the seeded
+  // pair turned it into "3 copied, 1 missing".
+  //
+  // Only one clause anywhere wanted them: photo-partition-gate §4 scans every photo on the database
+  // and asserts each key sits inside its own tenant's partition. That clause is explicitly about
+  // the rows that exist rather than a fixture — "no synthetic row answers it" — and it passes over
+  // an empty population today. Giving it a population by breaking an exact-count assertion in
+  // another gate is a trade in the wrong direction, so the seed plants none and the vacuity stays
+  // visible where it is.
+  //
+  // Rows an earlier version of this script created are removed, by their own ids.
+  const stalePhotos = await prisma.jobCardPhoto.deleteMany({
+    where: { id: { in: ['5eed0033-0000-4000-8000-000000000001', '5eed0033-0000-4000-8000-000000000002'] } },
+  });
+  if (stalePhotos.count) say(`  removed ${stalePhotos.count} photo row(s) an earlier version of this script seeded`);
 
   // ── THE ROW A PREVIOUS VERSION OF THIS SCRIPT PINNED, REMOVED FIRST ─────────────────────────
   // invA moved to the id three gates name. The id it used before is still a row on ZZ until
@@ -418,7 +470,8 @@ try {
   //    one. One standing invoice is a standing invoice until the first gate that writes to it.
   // C: paid in a CLOSED month. status must be `paid` — revenue-period-gate names that value, and
   //    `settled` is the warranty terminal state, a different thing that would not be selected.
-  const invoice = async ({ id, cardId, seq, status, paid }) => {
+  const invoice = async ({ id, cardId, seq, status, paid, later = false }) => {
+    const on = later ? PAID_ON_LATER : PAID_ON;
     await prisma.invoice.upsert({
       where: { id },
       // THE UPDATE BRANCH CARRIES THE DATES TOO. It did not, and a re-run after the dates were
@@ -426,14 +479,14 @@ try {
       // nothing was created, and wrong in the sense that nothing was fixed either.
       update: {
         status, amount_paid_pennies: paid ? 14_400 : null,
-        issued_at: paid ? PAID_ON : ISSUED_ON, date_issued: paid ? PAID_ON : ISSUED_ON,
-        paid_at: paid ? PAID_ON : null, date_paid: paid ? PAID_ON : null,
+        issued_at: paid ? on : ISSUED_ON, date_issued: paid ? on : ISSUED_ON,
+        paid_at: paid ? on : null, date_paid: paid ? on : null,
       },
       create: {
         id, group_id: ZZ_GROUP, site_id: zzSite.id, job_card_id: cardId,
         status, series: 'chargeable', sequence_value: seq, invoice_number: `${MARKER}-${seq}`,
-        issued_at: paid ? PAID_ON : ISSUED_ON, date_issued: paid ? PAID_ON : ISSUED_ON,
-        paid_at: paid ? PAID_ON : null, date_paid: paid ? PAID_ON : null,
+        issued_at: paid ? on : ISSUED_ON, date_issued: paid ? on : ISSUED_ON,
+        paid_at: paid ? on : null, date_paid: paid ? on : null,
         amount_paid_pennies: paid ? 14_400 : null,
         payment_method_id: paid ? ID.payMethod : null,
         payment_method_snapshot: paid ? `${MARKER} Card (instant)` : null,
@@ -449,12 +502,17 @@ try {
   await invoice({ id: ID.invA, cardId: ID.cardInvA, seq: 9001, status: 'issued', paid: false });
   await invoice({ id: ID.invB, cardId: ID.cardInvB, seq: 9002, status: 'issued', paid: false });
   await invoice({ id: ID.invC, cardId: ID.cardInvC, seq: 9003, status: 'paid', paid: true });
-  note('Invoice (chargeable)', 3, 'ZZ');
+  // THE SECOND PAID INVOICE. revenue-period-gate throws `need a second ZZ invoice` at line 160: it
+  // makes a throwaway second site and then needs another paid invoice to point a payment at, so the
+  // payment's site_id and its invoice's can disagree. One paid invoice is not enough for a clause
+  // whose whole subject is two rows disagreeing.
+  await invoice({ id: ID.invD, cardId: ID.cardInvD, seq: 9004, status: 'paid', paid: true, later: true });
+  note('Invoice (chargeable)', 4, 'ZZ');
 
   // EVERY invoice carries at least one line: `lines: { some: {} }` is in revenue-period-gate's own
   // where clause, and "no issued ZZ invoice WITH LINES" is the sentence four other gates print.
   // 120.00 ex VAT + 24.00 VAT = 144.00 gross = the 14_400 pennies recorded as received above.
-  for (const [n, invId] of [[1, ID.invA], [2, ID.invB], [3, ID.invC]]) {
+  for (const [n, invId] of [[1, ID.invA], [2, ID.invB], [3, ID.invC], [4, ID.invD]]) {
     await prisma.invoiceLine.upsert({
       where: { id: line(n) },
       update: { description: `${MARKER} service`, unit_price: 120 },
@@ -465,7 +523,7 @@ try {
       },
     });
   }
-  note('InvoiceLine', 3, 'ZZ');
+  note('InvoiceLine', 4, 'ZZ');
 
   // ── THE LEDGER ROW BEHIND THE PAID FIGURE ───────────────────────────────────────────────────
   // payment-invariant-gate: "nothing carries a paid figure without a ledger row to justify it", and
@@ -484,7 +542,17 @@ try {
       source_ref: `${MARKER}-payment-9003`, collected_at: PAID_ON, created_by: zzUser?.id ?? null,
     },
   });
-  note('Payment', 1, 'ZZ');
+  await prisma.payment.upsert({
+    where: { id: ID.paymentD },
+    update: { amount_pennies: 14_400, collected_at: PAID_ON_LATER },
+    create: {
+      id: ID.paymentD, group_id: ZZ_GROUP, invoice_id: ID.invD, site_id: zzSite.id,
+      provider: 'manual', status: 'succeeded', amount_pennies: 14_400, currency: 'GBP',
+      payment_method_id: ID.payMethod, payment_method_snapshot: `${MARKER} Card (instant)`,
+      source_ref: `${MARKER}-payment-9004`, collected_at: PAID_ON_LATER, created_by: zzUser?.id ?? null,
+    },
+  });
+  note('Payment', 2, 'ZZ');
 
   // ── A THREAD, WITH A CARD ON ITS CAR ────────────────────────────────────────────────────────
   // messages-tab-gate wants both halves: "no ZZ thread to work against" AND "no ZZ card on that
@@ -602,6 +670,24 @@ try {
 
   // free-tenant-gate asserts ZZUS is free WITH A REASON somebody wrote (>= 12 characters). It is
   // structural, not circumstantial — the gate's own comment says so — so the seed states it.
+  // ── A TENANT THAT DOES NOT RUN VAT AT ALL ───────────────────────────────────────────────────
+  // tax-display-gate:137 looks for `tax_model: { not: 'vat' }` and said NONE. That is a DIFFERENT
+  // axis from vat_registered, and I had conflated them: ZZNV is a UK garage below the registration
+  // threshold (vat_registered false, tax_model still 'vat'), whereas this gate wants a tenant on
+  // another tax REGIME entirely. Its own header names the tenant it expects — "the non-GB tenant in
+  // the database, US-GD2175, runs sales_tax" — and provision-test-tenants never set the column, so
+  // the premise had been false since the day that tenant was made. Two subjects, one label.
+  // tax_label TOO, and the gate is why. lib/tax.ts:90 builds every visible string from the LABEL
+  // COLUMN — `Registered for ${label}` — and reads the model only to decide whether the regime is
+  // implemented at all. Setting tax_model alone moved the tenant onto another regime while every
+  // sentence about it still said VAT: "VAT (United States) | Registered for VAT: Yes", which is the
+  // exact nonsense the gate exists to catch. Two columns, one fact, and the one that renders is the
+  // label.
+  await prisma.group.update({
+    where: { id: zzus.id }, data: { tax_model: 'sales_tax', tax_label: 'Sales Tax' },
+  });
+  note('tax_model + tax_label = Sales Tax', 1, 'ZZUS');
+
   const us = await prisma.group.findUnique({ where: { id: zzus.id }, select: { free_since: true, free_reason: true } });
   if (!us?.free_since || (us.free_reason ?? '').trim().length < 12) {
     await prisma.group.update({
