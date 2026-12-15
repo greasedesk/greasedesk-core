@@ -27,7 +27,8 @@
  * figure, and only the function that reports it can show the difference between nought and unknown.
  *
  * Fixtures on ZZ Gate Garage only. Never TMBS. Rows are CREATED and deleted by their own ids, so
- * nothing pre-existing is touched; TMBS is read only, to prove its provenance rows are still there.
+ * nothing pre-existing is touched. NO TENANT BUT ZZ IS READ: the clause that counted TMBS's own
+ * Overhead rows was removed, because a count of one garage's live data is not a fact about code.
  */
 import './_gate-preflight.mjs';
 const { gatePrisma, explainIfClientStale, serverReady, describeError, gateOrigin } = await import('./_gate-preflight.mjs');
@@ -40,7 +41,6 @@ const C = await import('../lib/costs.ts').catch(() => ({}));
 const prisma = await gatePrisma();
 
 const ZZ = 'c75ac44e-250a-4c90-98ba-a8326e98dad5';
-const TMBS = '854d38e7-6dd4-4836-af61-a0d169639a78';
 const BASE = gateOrigin();
 const out = [];
 const check = (n, ok, d = '') => { out.push(ok ? 'P' : 'F'); console.log(`${ok ? '✓' : '✗'} ${n}${d ? `  — ${d}` : ''}`); };
@@ -76,8 +76,14 @@ try {
   const owners = ['cost_person_id', 'overhead_id', 'cost_id'].filter((o) => new RegExp(`${o}\\s+String\\?`).test(alloc));
   check('CostAllocation still serves all three owners', owners.length === 3,
     `${owners.join(', ')} — it is not an overhead table; four of TMBS's seven rows are headcount`);
-  const tmbsOverheads = await prisma.overhead.count({ where: { group_id: TMBS, is_active: true } });
-  check('TMBS still holds its three active overheads', tmbsOverheads === 3, `${tmbsOverheads} — read only; not migrated`);
+  // THE CLAUSE THAT USED TO SIT HERE counted TMBS's three active Overhead rows. It asserted a fact
+  // about ONE TENANT'S DATA on the production database, which is not a property of any code and
+  // cannot be reproduced by a fixture — so on the gate database it was red whatever the code did,
+  // and on production it would have been a gate reading live customer rows. Removed rather than
+  // reseeded: the retention claim belongs in a read-only production audit, not in a gate.
+  //
+  // What it was reaching for IS still asserted, one clause above: the Overhead model survives and
+  // CostAllocation still serves all three owners, which is the schema-level provenance guarantee.
   // THE COMMENT THAT SAID OTHERWISE. costbase-clip-gate asserted these rows "were retired", while
   // all three were active — a claim about data that nothing checked.
   const clip = raw('scripts/costbase-clip-gate.mjs');
