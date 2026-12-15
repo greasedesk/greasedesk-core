@@ -1,0 +1,151 @@
+/**
+ * File: scripts/gate-db-health-gate.mjs
+ * IS THE STANDING DATA THERE? One red sentence instead of thirty confusing ones.
+ * @gate-requires: db
+ *
+ * ── WHY ────────────────────────────────────────────────────────────────────────────────────────
+ * Around thirty gates open by looking for a standing job card, invoice, thread, staff member, tax
+ * rate or payment method on ZZ. On a database where scripts/seed-test-db.mjs has not run they find
+ * none, and each reports it in its own words — "no ZZ job card", "no issued ZZ invoice with lines",
+ * "no INSTANT payment method on ZZ", "a Payment row was written — NONE", "£0.00" twelve times. All
+ * thirty are the same fact about the database and none of them says so.
+ *
+ * This gate says it once, first in the core tier, and names the command.
+ *
+ * ── IT CHECKS SHAPE, NOT PRESENCE ──────────────────────────────────────────────────────────────
+ * A health check that counted rows would be a guard whose premise expires the first time the seed
+ * changes: 23 rows present, every clause green, and the invoice everybody needs paid in a closed
+ * month is sitting there dated today. So each clause below asserts the PROPERTY the dependent gates
+ * actually select on — `instant` behaviour, not "a payment method"; a non-comeback WIP card, not "a
+ * card"; an invoice paid before the first of this month, not "a paid invoice". Those are the
+ * predicates copied from the gates themselves, and a seed that satisfies a count while failing a
+ * predicate is exactly the failure this is here to catch.
+ *
+ * It does NOT assert row counts beyond "at least one". Pinning 6 cards would make every future
+ * addition to the seed a red in a gate that has no opinion about how many cards a garage has.
+ *
+ * ── AND IT DOES NOT CREATE ANYTHING ────────────────────────────────────────────────────────────
+ * Read-only, start to finish. A health check that seeded what it found missing would always pass.
+ */
+import './_gate-preflight.mjs';
+const { gatePrisma, describeError } = await import('./_gate-preflight.mjs');
+import './_ts.mjs';
+const prisma = await gatePrisma();
+
+const ZZ = 'c75ac44e-250a-4c90-98ba-a8326e98dad5';
+const SEED_CMD = 'node scripts/seed-test-db.mjs';
+const out = [];
+const check = (n, ok, d = '') => { out.push(ok ? 'P' : 'F'); console.log(`${ok ? '✓' : '✗'} ${n}${d ? `  — ${d}` : ''}`); };
+
+const NOW = new Date();
+const MONTH_START = new Date(Date.UTC(NOW.getUTCFullYear(), NOW.getUTCMonth(), 1));
+
+try {
+  // ── THE TENANTS, WHICH ARE A DIFFERENT SCRIPT'S JOB ─────────────────────────────────────────
+  const zz = await prisma.group.findUnique({ where: { id: ZZ }, select: { ref: true } });
+  const zzus = await prisma.group.findFirst({ where: { ref: 'US-GD2175' }, select: { id: true } });
+  check('ZZ Gate Garage exists', !!zz, zz?.ref ?? 'MISSING — run node scripts/provision-test-tenants.mjs');
+  check('ZZUS Motors exists', !!zzus, zzus ? 'US-GD2175' : 'MISSING — run node scripts/provision-test-tenants.mjs');
+  if (!zz || !zzus) throw new Error('the tenants are not provisioned; nothing below can be true');
+
+  console.log('\n— what a garage must have before anything can be priced —');
+  const rate = await prisma.taxRate.findFirst({ where: { group_id: ZZ }, select: { percentage: true } });
+  check('ZZ has a tax rate', !!rate, rate ? `${rate.percentage}%` : 'none — every invoice figure on this tenant is unpriceable');
+
+  // `instant` BY NAME: counter-payment-gate and refund-tab-gate both select on the behaviour, and a
+  // `windowed` method sends the invoice to paid_pending instead, which is a different state.
+  const instant = await prisma.paymentMethod.count({ where: { group_id: ZZ, behaviour: 'instant', active: true } });
+  check('  …and an ACTIVE INSTANT payment method', instant > 0,
+    `${instant} — windowed would not do; counter-payment-gate selects on behaviour`);
+
+  const billing = await prisma.groupBilling.count({ where: { group_id: ZZ } });
+  check('  …and a billing row', billing === 1, `${billing} — free-reconcile-gate throws P2025 without it`);
+
+  console.log('\n— the standing cards —');
+  const wip = await prisma.jobCard.count({ where: { group_id: ZZ, status: 'in_progress', is_comeback: false } });
+  check('a non-comeback WIP card', wip > 0, `${wip} — wip-derivation-gate asks for this one by name; a comeback values at £0`);
+  const quoted = await prisma.jobCard.count({ where: { group_id: ZZ, status: 'quoted', quoteVersions: { some: {} } } });
+  check('a quoted card with a quote on it', quoted > 0, `${quoted} — quote-invoice-sms-gate needs the Quote tab open`);
+  const withPhotos = await prisma.jobCard.count({ where: { group_id: ZZ, photos: { some: {} } } });
+  check('a card carrying photos', withPhotos > 0, `${withPhotos} — photo-partition-gate reads the r2_key off one`);
+
+  console.log('\n— the standing invoices, in the three states they are needed in —');
+  const issued = await prisma.invoice.count({
+    where: { group_id: ZZ, status: 'issued', series: 'chargeable', lines: { some: {} }, amount_paid_pennies: null },
+  });
+  check('an issued, unpaid invoice WITH LINES', issued > 0,
+    `${issued} — "no issued ZZ invoice with lines" is the sentence four gates print`);
+  check('  …and more than one, so a gate that mutates one leaves another', issued > 1,
+    `${issued} — refund and credit-note gates each take one and write to it`);
+
+  // THE CLOSED MONTH IS THE POINT, not the paid flag. revenue-period-gate takes the invoice's own
+  // paid month as the closed month under test, so one paid today proves nothing: "closed" and
+  // "current" would be the same window. This is its where clause, copied.
+  const closed = await prisma.invoice.findFirst({
+    where: {
+      group_id: ZZ, status: 'paid', series: 'chargeable', lines: { some: {} },
+      OR: [{ date_paid: { lt: MONTH_START } }, { AND: [{ date_paid: null }, { paid_at: { lt: MONTH_START } }] }],
+    },
+    select: { invoice_number: true, date_paid: true },
+  });
+  check('an invoice paid BEFORE the first of this month', !!closed,
+    closed ? `${closed.invoice_number} paid ${closed.date_paid?.toISOString().slice(0, 10)}`
+      : 'none — revenue-period-gate cannot demonstrate a closed month');
+
+  console.log('\n— the thread, and the people —');
+  const thread = await prisma.messageThread.findFirst({ where: { group_id: ZZ }, select: { vehicle_id: true } });
+  check('a ZZ thread', !!thread, thread ? 'one' : 'none — messages-tab-gate has nothing to work against');
+  // BOTH HALVES. messages-tab-gate prints two sentences, and a thread whose car has no card
+  // satisfies the first and fails the second — which read as a messages defect, not a seed gap.
+  const cardOnThreadCar = thread
+    ? await prisma.jobCard.count({ where: { group_id: ZZ, vehicle_id: thread.vehicle_id } }) : 0;
+  check('  …whose vehicle carries a card', cardOnThreadCar > 0,
+    `${cardOnThreadCar} — the gate needs the card as well as the thread`);
+
+  const staff = await prisma.costPerson.count({ where: { group_id: ZZ, is_active: true, start_date: { not: null } } });
+  check('active staff WITH a start date', staff > 0,
+    `${staff} — employedDuring excludes a person with no start, so they cost £0 in every month`);
+  const events = await prisma.employmentEvent.count({ where: { group_id: ZZ } });
+  check('  …and their employment history', events > 0, `${events} — the HR reads come from events, not the columns`);
+
+  console.log('\n— the cross-tenant subject three gates decline without —');
+  const foreignVehicle = await prisma.vehicle.count({ where: { group_id: { not: ZZ } } });
+  check('a vehicle on another tenant', foreignVehicle > 0,
+    `${foreignVehicle} — marketing-send-gate and mot-refresh-gate decline without one`);
+  const foreignLine = await prisma.jobCardItem.count({ where: { job_card: { group_id: { not: ZZ } } } });
+  check('  …and a job-card line on another tenant', foreignLine > 0,
+    `${foreignLine} — quote-line-order-gate declines without one`);
+
+  console.log('\n— and a tenant that is NOT VAT registered —');
+  // is_internal TRUE, not merely vat_registered false. The looser clause was green on the first run
+  // and for the wrong reason: the only non-VAT tenant here was GB-GD2490 "Mechanics Unlimited", a
+  // leftover a signup gate created on 2026-10-28 and carrying is_internal NULL. A fixture the suite
+  // depends on cannot be a row another gate is entitled to delete, and a clause that a leftover
+  // satisfies reports the presence of a fixture nobody placed.
+  const nonVat = await prisma.group.count({ where: { vat_registered: false, is_internal: true } });
+  check('a DELIBERATE non-VAT tenant', nonVat > 0,
+    `${nonVat} — with none, the whole not-registered half of the pricing code has no subject here`);
+
+  // ── WHAT MUST STILL BE ABSENT ───────────────────────────────────────────────────────────────
+  // The seed's restraint is as much a property as its content, and a later edit that "helpfully"
+  // adds a car sale to ZZ would turn two green gates red somewhere else entirely. Asserted here, at
+  // the seed's own door, where the message can name the cause.
+  console.log('\n— and what the seed must NOT have put on ZZ —');
+  const disposals = await prisma.stockDisposal.count({ where: { group_id: ZZ } });
+  check('no stock disposal on ZZ', disposals === 0, `${disposals} — after-sale-gate requires zero`);
+  const carSales = await prisma.invoice.count({ where: { group_id: ZZ, series: 'vehicle_sale' } });
+  check('no car-sale invoice on ZZ', carSales === 0, `${carSales} — historical-sale-gate requires zero`);
+  const conns = await prisma.providerConnection.count({ where: { group_id: ZZ } });
+  check('no provider connection on ZZ', conns === 0, `${conns} — consent-reach-gate declines on any`);
+} catch (e) {
+  check('health check completed', false, describeError(e).slice(0, 300));
+} finally {
+  const failures = out.filter((c) => c === 'F').length;
+  if (failures) {
+    console.log(`\n  THE GATE DATABASE IS MISSING ITS STANDING DATA — run \`${SEED_CMD}\``);
+    console.log('  Until it has, around thirty gates will report this same gap in their own words.');
+  }
+  console.log(`\n${failures} failures of ${out.length}`);
+  await prisma.$disconnect();
+  process.exit(failures ? 1 : 0);
+}

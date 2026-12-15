@@ -1,0 +1,553 @@
+/**
+ * File: scripts/seed-test-db.mjs
+ * THE STANDING DATA THE GATE SUITE NEEDS, created from nothing.
+ *
+ * ── WHY IT IS NOT CALLED seed-gate-db ──────────────────────────────────────────────────────────
+ * It was, for about an hour. The runner discovers gates with `/gate|timing/.test(filename)` — the
+ * bare substring, not `-gate-` — so `seed-gate-db.mjs` was picked up as a gate and the whole suite
+ * refused to start: "1 gate(s) are in no tier: seed-gate-db". The first draft of this header even
+ * claimed the name avoided that, which was a guess written as a fact; the runner disagreed on the
+ * first run. provision-test-tenants.mjs is spelled with "test" for exactly this reason, and this is
+ * the second tool to learn it. One label, two subjects.
+ *
+ * ── WHY THIS EXISTS ────────────────────────────────────────────────────────────────────────────
+ * provision-test-tenants.mjs made the gate database's TENANTS reproducible on 2026-10-26. It
+ * creates groups, sites and logins and stops there — no cards, no invoices, no staff, no tax rate,
+ * no payment method. zz-tenant-lift.mjs added the one Resource later, for the same reason and in
+ * the same spirit: "a garage with no lift does not resemble any tenant this product has".
+ *
+ * A garage with no job cards, no invoices and no staff does not resemble one either. Around thirty
+ * gates open by looking for a standing card or invoice on ZZ, find none, and report it as a failure
+ * of the code they were written to test. The data was never lost — the gate database was built from
+ * an empty schema (252 migrations on one day) and the standing rows only ever existed on the old
+ * shared database, where ZZ had accumulated them over a year.
+ *
+ * So this is the third step of the same job: tenants, then a lift, then the rows a garage has.
+ *
+ * ── WHAT IT REFUSES TO DO ──────────────────────────────────────────────────────────────────────
+ * It will not run against production, and it checks that TWICE, exactly as provision-test-tenants
+ * does — the Environment marker must read `test`, AND the endpoint must not hash to production's.
+ * An `unknown` endpoint counts as production. Either check alone would be a single point of failure
+ * for a script whose job is writing rows into a database by the thousand.
+ *
+ * ── SYNTHETIC ONLY ─────────────────────────────────────────────────────────────────────────────
+ * Every name, registration, address and figure below is made up. NOTHING is copied from a customer
+ * tenant, and this script reads no tenant but the ones it writes. A gate database seeded from
+ * production is a gate database full of other people's customers, which is the thing the second
+ * database was created to end.
+ *
+ * ── IDEMPOTENT ─────────────────────────────────────────────────────────────────────────────────
+ * Every write is an upsert on a pinned id (or on a unique column, where one exists). Running it
+ * twice changes nothing; running it against a half-seeded database finishes the job. That is what
+ * lets it be the first thing anybody does to a fresh database without thinking about it.
+ *
+ * ── WHAT IT DELIBERATELY DOES NOT CREATE ON ZZ ─────────────────────────────────────────────────
+ * Three gates currently pass BECAUSE ZZ is empty of particular things, and a seed that plants them
+ * would turn three green gates red while looking like progress:
+ *
+ *   after-sale-gate:9     stockDisposal.count({ group_id: ZZ }) === 0
+ *   historical-sale-gate  invoice.count({ group_id: ZZ, series: 'vehicle_sale' }) === 0
+ *   consent-reach-gate    providerConnection.count({ group_id: ZZ }) === 0   (declines, not fails)
+ *   quote-line-order-gate sweeps dueItemLine tenant-wide in its own teardown
+ *
+ * So: NO StockDisposal, NO vehicle_sale invoice, NO ProviderConnection, NO DueItemLine on ZZ. Every
+ * invoice this script writes is series `chargeable`. If a later gate needs a car sale on ZZ it must
+ * make and remove its own, as after-sale-gate already does.
+ *
+ * ── THE MARKER ─────────────────────────────────────────────────────────────────────────────────
+ * Every row carries ZZSEED in whatever human-readable column it has, so anybody looking at the
+ * database can see what these are and that nobody typed them. The marker is for READERS. The
+ * authoritative key is the PINNED ID — scripts/gate-db-health-gate.mjs counts by id, because a
+ * marker lives in a text column and several of these tables have no text column to put it in.
+ */
+import './_gate-preflight.mjs';
+const { gatePrisma, describeError } = await import('./_gate-preflight.mjs');
+import './_ts.mjs';
+const { describeTarget } = await import('./_db-target.mjs');
+const bcrypt = (await import('bcryptjs')).default;
+
+export const MARKER = 'ZZSEED';
+
+const ZZ_GROUP = 'c75ac44e-250a-4c90-98ba-a8326e98dad5';
+const ZZUS_REF = 'US-GD2175';
+const ZZNV_REF = 'GB-GD2601';            // a ref no production sequence has reached; see below
+const FIXTURE_PASSWORD = 'GateGarage!2026';
+const ZZNV_OWNER = 'owner@zznvmotors.test';
+
+/**
+ * PINNED IDS, all of them. The prefix `5eed…` reads as "seed" and nothing else in this database
+ * begins with it, so one `startsWith` finds every row this script has ever written — which is what
+ * makes a future unseed possible without a second inventory that can disagree with this one.
+ */
+const ID = {
+  zznvGroup: '5eed0001-0000-4000-8000-000000000001',
+  zznvSite: '5eed0001-0000-4000-8000-000000000002',
+  taxRate: '5eed0010-0000-4000-8000-000000000001',
+  payMethod: '5eed0011-0000-4000-8000-000000000001',
+  billing: '5eed0012-0000-4000-8000-000000000001',
+  customer: '5eed0020-0000-4000-8000-000000000001',
+  vehicle: '5eed0021-0000-4000-8000-000000000001',
+  ownership: '5eed0022-0000-4000-8000-000000000001',
+  cardWip: '5eed0030-0000-4000-8000-000000000001',
+  cardQuoted: '5eed0030-0000-4000-8000-000000000002',
+  cardPhotos: '5eed0030-0000-4000-8000-000000000003',
+  cardInvA: '5eed0030-0000-4000-8000-000000000004',
+  cardInvB: '5eed0030-0000-4000-8000-000000000005',
+  cardInvC: '5eed0030-0000-4000-8000-000000000006',
+  quote: '5eed0032-0000-4000-8000-000000000001',
+  photoA: '5eed0033-0000-4000-8000-000000000001',
+  photoB: '5eed0033-0000-4000-8000-000000000002',
+  invA: '5eed0040-0000-4000-8000-000000000001',
+  invB: '5eed0040-0000-4000-8000-000000000002',
+  invC: '5eed0040-0000-4000-8000-000000000003',
+  thread: '5eed0050-0000-4000-8000-000000000001',
+  usCustomer: '5eed0070-0000-4000-8000-000000000001',
+  usVehicle: '5eed0071-0000-4000-8000-000000000001',
+  usOwnership: '5eed0072-0000-4000-8000-000000000001',
+  usCard: '5eed0073-0000-4000-8000-000000000001',
+  usItem: '5eed0074-0000-4000-8000-000000000001',
+};
+const item = (n) => `5eed0031-0000-4000-8000-00000000000${n}`;
+const line = (n) => `5eed0041-0000-4000-8000-00000000000${n}`;
+const person = (n) => `5eed0060-0000-4000-8000-00000000000${n}`;
+const event = (n) => `5eed0061-0000-4000-8000-0000000000${String(n).padStart(2, '0')}`;
+
+/**
+ * ── THE PAID INVOICE IS DATED RELATIVE TO THE CLOCK, NEVER PINNED TO A MONTH ───────────────────
+ * revenue-period-gate selects by the property it needs, not by recency:
+ *     status 'paid', series 'chargeable', lines some, date_paid < the first of THIS month
+ * and then treats that invoice's own paid month as the closed month under test. A literal date
+ * would satisfy it today and stop satisfying it the moment the month it names becomes the current
+ * one. Last month, computed at run time, is the rule rather than the number — and re-running the
+ * seed in a later month moves it forward, which is the behaviour an idempotent seed should have.
+ */
+const NOW = new Date();
+const MONTH_START = new Date(Date.UTC(NOW.getUTCFullYear(), NOW.getUTCMonth(), 1));
+const LAST_MONTH = new Date(Date.UTC(NOW.getUTCFullYear(), NOW.getUTCMonth() - 1, 15));
+
+const say = (s = '') => console.log(s);
+const made = [];
+const note = (what, n, where) => { made.push({ what, n, where }); say(`  ${String(n).padStart(3)} × ${what.padEnd(26)} ${where}`); };
+
+let prisma;
+
+try {
+  // ── BOTH REFUSALS, BEFORE ANYTHING IS CREATED ───────────────────────────────────────────────
+  const target = describeTarget();
+  if (!target.safe) {
+    say('REFUSING: the endpoint is not positively known to be non-production');
+    say(`  runtime ${target.runtime} ${target.runtimeEndpoint ?? '—'} · migrations ${target.migrations} ${target.migrationsEndpoint ?? '—'}`);
+    process.exit(2);
+  }
+  prisma = await gatePrisma();
+  const env = await prisma.environment.findUnique({ where: { id: 'singleton' }, select: { kind: true, label: true } });
+  if (env?.kind !== 'test') {
+    say(`REFUSING: the Environment marker reads ${env?.kind ?? 'MISSING'}, not test.`);
+    say('  A database that has not declared itself a test environment is treated as production.');
+    process.exit(2);
+  }
+  say(`Target: ${env.label ?? target.runtimeEndpoint} (marker: test, endpoint: ${target.runtimeEndpoint})`);
+
+  // ── THE TENANTS MUST ALREADY EXIST ──────────────────────────────────────────────────────────
+  // This seeds rows ONTO tenants; it does not create ZZ or ZZUS. Running it on a database where
+  // provision-test-tenants has not run would otherwise fail deep inside, on a foreign key, with an
+  // error naming a column rather than the missing step.
+  const zz = await prisma.group.findUnique({ where: { id: ZZ_GROUP }, select: { id: true, ref: true } });
+  const zzus = await prisma.group.findFirst({ where: { ref: ZZUS_REF }, select: { id: true } });
+  if (!zz || !zzus) {
+    say(`\nREFUSING: ${!zz ? 'ZZ Gate Garage' : 'ZZUS Motors'} is not on this database.`);
+    say('  Run `node scripts/provision-test-tenants.mjs` first — this script seeds rows onto those');
+    say('  tenants and does not create them.');
+    process.exit(2);
+  }
+  const zzSite = await prisma.site.findFirst({ where: { group_id: ZZ_GROUP }, orderBy: { created_at: 'asc' }, select: { id: true } });
+  const zzUser = await prisma.user.findFirst({ where: { group_id: ZZ_GROUP, is_owner: true }, select: { id: true } });
+  const usSite = await prisma.site.findFirst({ where: { group_id: zzus.id }, orderBy: { created_at: 'asc' }, select: { id: true } });
+  if (!zzSite || !usSite) {
+    say('\nREFUSING: a tenant has no site. Run `node scripts/provision-test-tenants.mjs` first.');
+    process.exit(2);
+  }
+
+  say('\n── ZZ Gate Garage (GB-GD2141) ─────────────────────────────────────────────');
+
+  // ── THE TAX RATE ────────────────────────────────────────────────────────────────────────────
+  // taxRate was 0 across the WHOLE database, so no tenant could price an invoice at all. valid_from
+  // is deliberately far back: a rate that starts after a fixture's invoice date is the same as no
+  // rate, and several gates date their fixtures into past months.
+  await prisma.taxRate.upsert({
+    where: { id: ID.taxRate },
+    update: { percentage: 20, name: `${MARKER} VAT standard` },
+    create: { id: ID.taxRate, group_id: ZZ_GROUP, name: `${MARKER} VAT standard`, percentage: 20, valid_from: new Date(Date.UTC(2015, 0, 1)) },
+  });
+  note('TaxRate (20%)', 1, 'ZZ');
+
+  // ── AN INSTANT PAYMENT METHOD ───────────────────────────────────────────────────────────────
+  // counter-payment-gate and refund-tab-gate both require behaviour `instant` specifically: a
+  // `windowed` method sends the invoice to paid_pending and waits for the clearance cron, which is
+  // a different state from the one those gates assert.
+  await prisma.paymentMethod.upsert({
+    where: { id: ID.payMethod },
+    update: { behaviour: 'instant', active: true, name: `${MARKER} Card (instant)` },
+    create: { id: ID.payMethod, group_id: ZZ_GROUP, name: `${MARKER} Card (instant)`, behaviour: 'instant', active: true, position: 1 },
+  });
+  note('PaymentMethod (instant)', 1, 'ZZ');
+
+  // ── BILLING ─────────────────────────────────────────────────────────────────────────────────
+  // free-not-checkout-gate and free-reconcile-gate fail with P2025 on a missing GroupBilling row.
+  // NO Stripe ids: those columns are @unique and a made-up `cus_…` would collide the moment a
+  // second fixture wanted one, besides reading like a real customer record.
+  await prisma.groupBilling.upsert({
+    where: { group_id: ZZ_GROUP },
+    update: { plan_name: `${MARKER} core`, status: 'ok' },
+    create: {
+      id: ID.billing, group_id: ZZ_GROUP, plan_name: `${MARKER} core`, status: 'ok',
+      retention_months: 84, included_sites: 1, active_sites_cnt: 1,
+    },
+  });
+  note('GroupBilling', 1, 'ZZ');
+
+  // ── THE STANDING CAR AND ITS OWNER ──────────────────────────────────────────────────────────
+  // phone_e164 IS set: "textable" is a property several gates require, and a customer with a raw
+  // phone and no E.164 is refused inside sendNotification before any of them can test anything.
+  await prisma.customer.upsert({
+    where: { id: ID.customer },
+    update: { name: `${MARKER} Standing Customer`, phone_e164: '+447700900100' },
+    create: {
+      id: ID.customer, group_id: ZZ_GROUP, site_id: zzSite.id, name: `${MARKER} Standing Customer`,
+      phone: '07700 900100', phone_e164: '+447700900100', email: 'standing@zzgategarage.test',
+      address: '1 Seed Row, Gate Town, GT1 1ZZ',
+    },
+  });
+  await prisma.vehicle.upsert({
+    where: { id: ID.vehicle },
+    update: { make: 'Seed', model: 'Standing' },
+    create: {
+      id: ID.vehicle, group_id: ZZ_GROUP, registration: 'ZZSEED1', registration_normalized: 'ZZSEED1',
+      make: 'Seed', model: 'Standing', year: 2018,
+    },
+  });
+  await prisma.vehicleOwnership.upsert({
+    where: { id: ID.ownership },
+    update: { is_current: true },
+    create: { id: ID.ownership, vehicle_id: ID.vehicle, customer_id: ID.customer, is_current: true },
+  });
+  note('Customer + Vehicle + edge', 3, 'ZZ');
+
+  // ── SIX CARDS, BECAUSE AN INVOICE OWNS ITS CARD ─────────────────────────────────────────────
+  // Invoice.job_card_id is @unique: one invoice per card, always. So the three STANDING cards the
+  // gates read (a WIP one, a quoted-and-sendable one, one with photos) cannot also be the three
+  // cards the standing invoices hang off — invoicing them would move them out of the states they
+  // exist to be in. Three plus three, not three.
+  //
+  // is_comeback FALSE on every one: wip-derivation-gate asks for a NON-comeback WIP card by name,
+  // and a comeback values at £0 by design.
+  const card = async (id, status, label, extra = {}) => {
+    await prisma.jobCard.upsert({
+      where: { id },
+      update: { status, garage_notes: `${MARKER} — ${label}`, ...extra },
+      create: {
+        id, group_id: ZZ_GROUP, site_id: zzSite.id, customer_id: ID.customer, vehicle_id: ID.vehicle,
+        status, is_comeback: false, vat_rate: 20, odometer_in: 54_000,
+        garage_notes: `${MARKER} — ${label}`, ...extra,
+      },
+    });
+  };
+  await card(ID.cardWip, 'in_progress', 'standing WIP card, not a comeback');
+  await card(ID.cardQuoted, 'quoted', 'standing sendable card with an open quote');
+  await card(ID.cardPhotos, 'in_progress', 'standing card carrying photos');
+  await card(ID.cardInvA, 'invoiced', 'carries the issued invoice');
+  await card(ID.cardInvB, 'invoiced', 'carries the open invoice');
+  await card(ID.cardInvC, 'paid', 'carries the invoice paid last month');
+  note('JobCard', 6, 'ZZ');
+
+  // Lines on the WIP and quoted cards, so a card that is "in progress" has work on it and the
+  // quote has something to be a quote FOR. unit_cost is set: wip-derivation values a card from it.
+  const cardLines = [
+    [item(1), ID.cardWip, 'labour', `${MARKER} diagnose intermittent fault`, 2, 60, 30],
+    [item(2), ID.cardWip, 'part', `${MARKER} sensor`, 1, 48, 22],
+    [item(3), ID.cardQuoted, 'labour', `${MARKER} cambelt and water pump`, 4, 60, 30],
+    [item(4), ID.cardQuoted, 'part', `${MARKER} cambelt kit`, 1, 180, 95],
+    [item(5), ID.cardInvA, 'labour', `${MARKER} service`, 1, 120, 55],
+    [item(6), ID.cardInvB, 'labour', `${MARKER} service`, 1, 120, 55],
+    [item(7), ID.cardInvC, 'labour', `${MARKER} service`, 1, 120, 55],
+  ];
+  for (const [id, cardId, type, desc, qty, price, cost] of cardLines) {
+    await prisma.jobCardItem.upsert({
+      where: { id },
+      update: { description: desc, qty, unit_price: price, unit_cost: cost },
+      create: {
+        id, job_card_id: cardId, item_type: type, description: desc, qty,
+        unit_price: price, unit_cost: cost, vat_rate: 20, vat_amount: Number((qty * price * 0.2).toFixed(2)),
+        labour_hours: type === 'labour' ? qty : null,
+      },
+    });
+  }
+  note('JobCardItem', cardLines.length, 'ZZ');
+
+  // ── AN OPEN QUOTE ON THE SENDABLE CARD ──────────────────────────────────────────────────────
+  // quote-invoice-sms-gate wants a card that is sendable AND has an open Quote tab. net/vat/gross
+  // are the card's own lines, worked out here rather than read back, so the figures agree with the
+  // rows above by arithmetic instead of by a second query that could disagree.
+  const quoteNet = 4 * 60 + 180;
+  await prisma.quoteVersion.upsert({
+    where: { id: ID.quote },
+    update: { status: 'sent', note: `${MARKER} standing open quote` },
+    create: {
+      id: ID.quote, group_id: ZZ_GROUP, job_card_id: ID.cardQuoted, version: 1, status: 'sent',
+      net_pennies: quoteNet * 100, vat_pennies: quoteNet * 20, gross_pennies: quoteNet * 120,
+      vat_registered: true, tax_label: 'VAT', note: `${MARKER} standing open quote`,
+    },
+  });
+  note('QuoteVersion (open)', 1, 'ZZ');
+
+  // ── PHOTOS ──────────────────────────────────────────────────────────────────────────────────
+  // photo-partition-gate needs a ZZ card with photos to assert the R2 key is tenant-partitioned.
+  // The keys are SHAPED like real ones and point at nothing: no object exists in the bucket, which
+  // is correct — the gate asserts the KEY's partitioning, not that an image downloads.
+  for (const [id, stage, slot] of [[ID.photoA, 'intake', 'front'], [ID.photoB, 'completion', 'rear']]) {
+    await prisma.jobCardPhoto.upsert({
+      where: { id },
+      update: { stage, slot },
+      create: {
+        id, job_card_id: ID.cardPhotos, group_id: ZZ_GROUP, stage, slot,
+        label: `${MARKER} ${stage} ${slot}`, media_type: 'photo',
+        r2_key: `${ZZ_GROUP}/${ID.cardPhotos}/${MARKER}-${stage}-${slot}.jpg`,
+        uploaded_by: zzUser?.id ?? null,
+      },
+    });
+  }
+  note('JobCardPhoto', 2, 'ZZ');
+
+  // ── THREE INVOICES, ALL series `chargeable` ─────────────────────────────────────────────────
+  // A: issued, with lines, nothing received — this is BOTH "an issued invoice with lines" and "an
+  //    open invoice", which in this schema are the same row: status `issued` with no amount_paid.
+  // B: the same shape again, on its own card. Two of them because several gates take one and
+  //    MUTATE it (mark it paid, attach a refund), and the next gate must still find an untouched
+  //    one. One standing invoice is a standing invoice until the first gate that writes to it.
+  // C: paid in a CLOSED month. status must be `paid` — revenue-period-gate names that value, and
+  //    `settled` is the warranty terminal state, a different thing that would not be selected.
+  const invoice = async ({ id, cardId, seq, status, paid }) => {
+    await prisma.invoice.upsert({
+      where: { id },
+      update: { status, amount_paid_pennies: paid ? 14_400 : null },
+      create: {
+        id, group_id: ZZ_GROUP, site_id: zzSite.id, job_card_id: cardId,
+        status, series: 'chargeable', sequence_value: seq, invoice_number: `${MARKER}-${seq}`,
+        issued_at: paid ? LAST_MONTH : NOW, date_issued: paid ? LAST_MONTH : NOW,
+        paid_at: paid ? LAST_MONTH : null, date_paid: paid ? LAST_MONTH : null,
+        amount_paid_pennies: paid ? 14_400 : null,
+        payment_method_id: paid ? ID.payMethod : null,
+        payment_method_snapshot: paid ? `${MARKER} Card (instant)` : null,
+        company_name_snapshot: 'ZZ Gate Garage',
+        company_address_snapshot: '1 Gate Way, Gate Town, GT1 1ZZ',
+        customer_name_snapshot: `${MARKER} Standing Customer`,
+        customer_address_snapshot: '1 Seed Row, Gate Town, GT1 1ZZ',
+        vehicle_reg_snapshot: 'ZZSEED1', vehicle_desc_snapshot: 'Seed Standing',
+        vehicle_mileage_snapshot: 54_000, vat_registered_at_issue: true,
+      },
+    });
+  };
+  await invoice({ id: ID.invA, cardId: ID.cardInvA, seq: 9001, status: 'issued', paid: false });
+  await invoice({ id: ID.invB, cardId: ID.cardInvB, seq: 9002, status: 'issued', paid: false });
+  await invoice({ id: ID.invC, cardId: ID.cardInvC, seq: 9003, status: 'paid', paid: true });
+  note('Invoice (chargeable)', 3, 'ZZ');
+
+  // EVERY invoice carries at least one line: `lines: { some: {} }` is in revenue-period-gate's own
+  // where clause, and "no issued ZZ invoice WITH LINES" is the sentence four other gates print.
+  // 120.00 ex VAT + 24.00 VAT = 144.00 gross = the 14_400 pennies recorded as received above.
+  for (const [n, invId] of [[1, ID.invA], [2, ID.invB], [3, ID.invC]]) {
+    await prisma.invoiceLine.upsert({
+      where: { id: line(n) },
+      update: { description: `${MARKER} service`, unit_price: 120 },
+      create: {
+        id: line(n), invoice_id: invId, description: `${MARKER} service`, qty: 1,
+        unit_price: 120, vat_rate: 20, line_vat: 24, line_total: 120, unit_cost: 55,
+        item_type: 'labour', labour_hours: 1, position: 0,
+      },
+    });
+  }
+  note('InvoiceLine', 3, 'ZZ');
+
+  // ── A THREAD, WITH A CARD ON ITS CAR ────────────────────────────────────────────────────────
+  // messages-tab-gate wants both halves: "no ZZ thread to work against" AND "no ZZ card on that
+  // thread's vehicle". The thread is keyed on (group, customer, vehicle) and the standing car above
+  // already carries six cards, so the second half holds by construction.
+  await prisma.messageThread.upsert({
+    where: { id: ID.thread },
+    update: { state: 'open' },
+    create: {
+      id: ID.thread, group_id: ZZ_GROUP, customer_id: ID.customer, vehicle_id: ID.vehicle,
+      state: 'open', unread_count: 0, last_message_at: LAST_MONTH, last_message_direction: 'out',
+    },
+  });
+  note('MessageThread', 1, 'ZZ');
+
+  // ── FOUR PEOPLE ─────────────────────────────────────────────────────────────────────────────
+  // wage-per-month-gate reads £0.00 for every month because costPerson is 0 across the database.
+  //
+  // THE RATE LIVES ON THE PERSON, not on a CostRate row. CostRate belongs to Cost — the overheads
+  // register — and has no cost_person_id at all; CostPerson carries cost_type + amount_pennies
+  // directly. Writing "four CostPerson with rates" as four CostRate rows would have failed on a
+  // column that does not exist, which is the sort of thing reading the schema first prevents.
+  //
+  // start_date is set on all four and work_end_date on none: an employment window with no start is
+  // excluded from every historic read by employedDuring, so a person with no start date costs
+  // nothing in every month and the gate would still read £0.00.
+  const people = [
+    [person(1), `${MARKER} Alex Tech`, 'Master Tech', 'hourly', 2_200, true, 8, 2023],
+    [person(2), `${MARKER} Bay Tech`, 'Technician', 'hourly', 1_850, true, 8, 2024],
+    [person(3), `${MARKER} Chris Front`, 'Service Advisor', 'salary', 2_800_000, false, 8, 2022],
+    [person(4), `${MARKER} Dana Part-time`, 'Technician', 'hourly', 1_600, true, 4, 2025],
+  ];
+  let ev = 0;
+  for (const [id, name, role, type, pennies, chargeable, hours, startYear] of people) {
+    const startDate = new Date(Date.UTC(startYear, 3, 1));
+    await prisma.costPerson.upsert({
+      where: { id },
+      update: { name, role, cost_type: type, amount_pennies: pennies, is_active: true },
+      create: {
+        id, group_id: ZZ_GROUP, name, role, cost_type: type, amount_pennies: pennies,
+        is_active: true, is_chargeable: chargeable, contracted_hours_per_day: hours,
+        working_days: [1, 2, 3, 4, 5], annual_leave_allowance_days: 28, utilisation_factor: 70,
+        start_date: startDate, pay_start_date: startDate,
+      },
+    });
+    // EmploymentEvent is append-only and the HR history reads it rather than the columns above, so
+    // a person seeded without events has a wage today and no record of ever having been hired.
+    for (const [kind, value] of [['started', { start_date: startDate.toISOString().slice(0, 10) }],
+      ['wage', { amount_pennies: pennies, cost_type: type }]]) {
+      await prisma.employmentEvent.upsert({
+        where: { id: event(++ev) },
+        update: { value_json: value },
+        create: {
+          id: event(ev), group_id: ZZ_GROUP, cost_person_id: id, kind,
+          effective_date: startDate, value_json: value, changed_by: zzUser?.id ?? null,
+        },
+      });
+    }
+  }
+  note('CostPerson', people.length, 'ZZ');
+  note('EmploymentEvent', ev, 'ZZ');
+
+  say('\n── ZZUS Motors (US-GD2175) ────────────────────────────────────────────────');
+
+  // ── THE CROSS-TENANT SUBJECT ────────────────────────────────────────────────────────────────
+  // marketing-send-gate, mot-refresh-gate and quote-line-order-gate each need a row belonging to a
+  // tenant OTHER than ZZ, to prove an endpoint refuses it. All three declined for want of one. ZZUS
+  // is the right home: it is the standing non-GB tenant, already named by ref in several gates, and
+  // no gate asserts it is empty (checked) — unlike ZZ, which three gates require to be empty of
+  // particular things.
+  await prisma.customer.upsert({
+    where: { id: ID.usCustomer },
+    update: { name: `${MARKER} Cross-tenant Customer` },
+    create: {
+      id: ID.usCustomer, group_id: zzus.id, site_id: usSite.id, name: `${MARKER} Cross-tenant Customer`,
+      phone: '+12025550100', phone_e164: '+12025550100',
+    },
+  });
+  await prisma.vehicle.upsert({
+    where: { id: ID.usVehicle },
+    update: { make: 'Seed', model: 'Foreign' },
+    create: {
+      id: ID.usVehicle, group_id: zzus.id, registration: 'ZZSEEDUS', registration_normalized: 'ZZSEEDUS',
+      make: 'Seed', model: 'Foreign', year: 2019,
+      // mot_expiry DELIBERATELY NULL: mot-refresh-gate captures this row's mot_checked_at and
+      // mot_expiry before posting and asserts they are byte-identical afterwards. Any value does,
+      // but a null pair is the plainest evidence that the 404 preceded every write.
+    },
+  });
+  await prisma.vehicleOwnership.upsert({
+    where: { id: ID.usOwnership },
+    update: { is_current: true },
+    create: { id: ID.usOwnership, vehicle_id: ID.usVehicle, customer_id: ID.usCustomer, is_current: true },
+  });
+  await prisma.jobCard.upsert({
+    where: { id: ID.usCard },
+    update: { garage_notes: `${MARKER} — cross-tenant card` },
+    create: {
+      id: ID.usCard, group_id: zzus.id, site_id: usSite.id, customer_id: ID.usCustomer,
+      vehicle_id: ID.usVehicle, status: 'in_progress', is_comeback: false,
+      garage_notes: `${MARKER} — cross-tenant card, read by ZZ gates and never written`,
+    },
+  });
+  await prisma.jobCardItem.upsert({
+    where: { id: ID.usItem },
+    update: { description: `${MARKER} cross-tenant line`, unit_price: 99 },
+    create: {
+      id: ID.usItem, job_card_id: ID.usCard, item_type: 'labour',
+      description: `${MARKER} cross-tenant line`, qty: 1, unit_price: 99, unit_cost: 40,
+      vat_rate: 0, vat_amount: 0, labour_hours: 1,
+    },
+  });
+  note('Customer + Vehicle + edge', 3, 'ZZUS');
+  note('JobCard + JobCardItem', 2, 'ZZUS');
+
+  // free-tenant-gate asserts ZZUS is free WITH A REASON somebody wrote (>= 12 characters). It is
+  // structural, not circumstantial — the gate's own comment says so — so the seed states it.
+  const us = await prisma.group.findUnique({ where: { id: zzus.id }, select: { free_since: true, free_reason: true } });
+  if (!us?.free_since || (us.free_reason ?? '').trim().length < 12) {
+    await prisma.group.update({
+      where: { id: zzus.id },
+      data: {
+        free_since: us?.free_since ?? new Date(Date.UTC(2026, 9, 26)),
+        free_reason: 'Standing non-GB gate tenant — never billed, never buys anything.',
+      },
+    });
+    note('free_since + free_reason', 1, 'ZZUS');
+  }
+
+  say('\n── ZZNV Motors (the non-VAT tenant) ───────────────────────────────────────');
+
+  // ── A TENANT THAT IS NOT VAT REGISTERED ─────────────────────────────────────────────────────
+  // Every tenant on this database has vat_registered true (the column's default), so the whole
+  // not-registered half of the pricing, invoice and document code has no subject here. ZZ cannot be
+  // that tenant: its own gates assert VAT lines and a 20% rate.
+  //
+  // THE REF IS CHOSEN ABOVE THE PRODUCTION SEQUENCE, not inside it. group_ref_seq starts at 1965
+  // and production has reached the 3400s; GB-GD2601 is unused on both databases today, and a seed
+  // that pinned a ref the live sequence has already issued would name a real garage.
+  const existingNv = await prisma.group.findFirst({ where: { ref: ZZNV_REF }, select: { id: true } });
+  const nvId = existingNv?.id ?? ID.zznvGroup;
+  await prisma.group.upsert({
+    where: { id: nvId },
+    update: { group_name: `${MARKER} ZZNV Motors`, vat_registered: false, vat_number: null, is_internal: true },
+    create: {
+      id: nvId, group_name: `${MARKER} ZZNV Motors`, billing_email: ZZNV_OWNER,
+      country_code: 'GB', tax_country_code: 'GB', is_internal: true,
+      vat_registered: false, vat_number: null,
+    },
+  });
+  if (!existingNv) await prisma.$executeRawUnsafe('UPDATE "Group" SET ref = $1 WHERE id = $2', ZZNV_REF, nvId);
+  const nvSite = await prisma.site.findFirst({ where: { group_id: nvId }, orderBy: { created_at: 'asc' }, select: { id: true } })
+    ?? await prisma.site.create({
+      data: { id: ID.zznvSite, group_id: nvId, site_name: `${MARKER} ZZNV Motors — main`, currency_code: 'GBP', locale: 'en-GB' },
+      select: { id: true },
+    });
+  await prisma.user.upsert({
+    where: { email: ZZNV_OWNER },
+    update: { group_id: nvId, is_owner: true, is_active: true, primary_site_id: nvSite.id },
+    create: {
+      email: ZZNV_OWNER, name: `${MARKER} ZZNV owner`, role: 'ADMIN', is_owner: true, is_active: true,
+      group_id: nvId, primary_site_id: nvSite.id, passwordHash: await bcrypt.hash(FIXTURE_PASSWORD, 10),
+    },
+  });
+  note('Group + Site + owner', 3, `ZZNV ${ZZNV_REF}`);
+
+  // ── AND WHAT IS STILL NOT HERE ──────────────────────────────────────────────────────────────
+  say('\n── deliberately NOT created ───────────────────────────────────────────────');
+  say('  StockDisposal on ZZ        after-sale-gate requires zero');
+  say('  vehicle_sale invoice on ZZ historical-sale-gate requires zero');
+  say('  ProviderConnection on ZZ   consent-reach-gate declines on any');
+  say('  DueItemLine on ZZ          quote-line-order-gate sweeps them tenant-wide');
+  say('  demo-shaped tenants        the demo refs are declared in lib/demo-tenants, which is');
+  say('                             application code — see the report, this is not decided yet');
+
+  const total = made.reduce((n, m) => n + m.n, 0);
+  say(`\n${total} rows across ${made.length} categories. Re-running changes nothing.`);
+  say('Check it with: node scripts/gate-db-health-gate.mjs');
+} catch (e) {
+  say(`\nFAILED: ${describeError(e)}`);
+  process.exitCode = 1;
+} finally {
+  await prisma?.$disconnect();
+}

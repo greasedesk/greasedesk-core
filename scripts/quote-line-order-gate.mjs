@@ -88,17 +88,23 @@ try {
   // ── THE CROSS-TENANT SUBJECT IS READ FIRST, AND ITS ABSENCE IS A DECLINE ──────────────────────
   // Section 6 sends a job-card line id belonging to ANOTHER tenant and requires the write to refuse
   // and that line to be untouched. On a gate database that has no card on that tenant this findFirst
-  // returns null and `tmbsLine.id` threw a TypeError, which the runner reported as a quote-line-order
-  // failure. It is not one: there was no foreign line for the scope clause to be scoped against.
+  // returns null and `foreignLine.id` threw a TypeError, which the runner reported as a
+  // quote-line-order failure. It is not one: there was no foreign line to be scoped against.
+  //
+  // ANY TENANT BUT ZZ, rather than TMBS by id. This named a live customer garage's uuid, which is
+  // the wrong subject twice over: on the gate database that tenant does not exist, and on any
+  // database where it does, a gate has no business naming a customer. What the clause tests is that
+  // the write is scoped to the card in the BODY — the foreign tenant's identity is irrelevant to it,
+  // and pinning one made the clause depend on a fact about production that nothing here controls.
   //
   // Read HERE rather than where it is used, because declineToRun calls process.exit — which runs
   // neither a pending `finally` nor an onTeardown sweep (those fire on SIGTERM/SIGINT only) — so a
   // decline taken mid-run would leave five cards, two invoices and a vehicle behind on ZZ, and the
   // staleness check above would then refuse every later run.
-  const tmbsLine = await prisma.jobCardItem.findFirst({
-    where: { job_card: { group_id: '854d38e7-6dd4-4836-af61-a0d169639a78' } },
+  const foreignLine = await prisma.jobCardItem.findFirst({
+    where: { job_card: { group_id: { not: ZZ } } },
     select: { id: true, description: true, unit_price: true } });
-  if (!tmbsLine) {
+  if (!foreignLine) {
     declineToRun('this gate needs a job-card line on a tenant OTHER than ZZ to send as a foreign id, and this '
       + 'database holds none, so the cross-tenant refusal cannot be tested.');
   }
@@ -404,16 +410,16 @@ try {
   check('an id belonging to another card on this tenant is refused', otherCard.status === 400 || otherCard.status === 409,
     `${otherCard.status} ${otherCard.body?.code ?? ''}`);
 
-  // CROSS-TENANT, read-only: a TMBS line id is SENT, never written to. The write is scoped to the
-  // ZZ card in the body, so a permissive implementation cannot reach TMBS — asserted below rather
-  // than assumed, because "it cannot" is the sort of claim that expires.
-  const foreign = await saveId([{ ...idLines[0], id: tmbsLine.id }]);
+  // CROSS-TENANT, read-only: another tenant's line id is SENT, never written to. The write is scoped
+  // to the ZZ card in the body, so a permissive implementation cannot reach it — asserted below
+  // rather than assumed, because "it cannot" is the sort of claim that expires.
+  const foreign = await saveId([{ ...idLines[0], id: foreignLine.id }]);
   check('an id from another TENANT is refused', foreign.status === 400 || foreign.status === 409 || foreign.status === 404,
     `${foreign.status} ${foreign.body?.code ?? ''}`);
-  const tmbsAfter = await prisma.jobCardItem.findUnique({ where: { id: tmbsLine.id },
+  const foreignAfter = await prisma.jobCardItem.findUnique({ where: { id: foreignLine.id },
     select: { description: true, unit_price: true, job_card_id: true } });
-  check('  …and the TMBS line is untouched, whatever the answer was',
-    tmbsAfter?.description === tmbsLine.description && String(tmbsAfter?.unit_price) === String(tmbsLine.unit_price),
+  check('  …and that tenant’s line is untouched, whatever the answer was',
+    foreignAfter?.description === foreignLine.description && String(foreignAfter?.unit_price) === String(foreignLine.unit_price),
     'the write is scoped to the card in the body; this asserts it rather than trusting it');
 
   const ghost = await saveId([{ ...idLines[0], id: '00000000-0000-4000-8000-000000000000' }]);

@@ -169,6 +169,9 @@ const TIERS = {
     'sms-allowance-gate',
   ],
   core: [
+    // FIRST, DELIBERATELY: it names the one fact behind ~30 other gates' reds, and a reader who
+    // sees it red can stop reading the rest of the tier.
+    'gate-db-health-gate',
     'date-constant-gate', 'purge-completeness-gate', 'client-bundle-gate', 'gate-origin-gate', 'anchored-match-gate', 'contact-preferences-gate', 'carrier-stop-gate', 'marketing-optout-gate', 'unsubscribe-link-gate', 'demo-refresh-guard-gate', 'demo-maintenance-guard-gate', 'free-text-offer-gate', 'staff-preferences-gate', 'version-endpoint-gate', 'migration-class-gate', 'rep-site-gate', 'job-clock-gate', 'purchase-model-gate',
     'schema-drift-gate',
     'rep-host-gate',
