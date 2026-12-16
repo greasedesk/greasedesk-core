@@ -60,9 +60,18 @@ const startedAt = new Date();
 // THE PREMISE, CHECKED. Not merely "a key": a key Stripe will REJECT. A valid one here would try to
 // move real money on a real account, which is why the deliberately invalid one is the design and not
 // an accident of someone's .env. Absent → UNRUN with the requirement named, never a red about code.
-if (!process.env.STRIPE_SECRET_KEY) {
-  declineToRun('this gate needs a PRESENT but INVALID STRIPE_SECRET_KEY in the SERVED build — it drives '
-    + 'a genuine StripeAuthenticationError through the customer’s page. None is set, so the panel never '
+// BOTH HALVES, BECAUSE THE PAGE NEEDS BOTH. This read `process.env.STRIPE_SECRET_KEY` alone, while
+// the panel it waits for renders only when canOfferCardPayment() is true — and that goes through
+// payPreconditions, which requires getStripe() AND stripePublishableKey(). Measured on 2026-12-16:
+// secret present, publishable absent, so the panel never rendered and the gate spent 25s in
+// waitForSelector before reporting a TimeoutError. That is a red naming a missing selector when the
+// requirement is a missing key: the symptom, not the cause. Checking the same pair the predicate
+// checks turns it back into an UNRUN that says what it needs. The gate process and the served build
+// read the same .env, which is the assumption this check already made of the secret key.
+const { getStripe, stripePublishableKey } = await import('../lib/stripe.ts');
+if (!process.env.STRIPE_SECRET_KEY || !getStripe() || !stripePublishableKey()) {
+  declineToRun('this gate needs a PRESENT but INVALID STRIPE_SECRET_KEY *and* a publishable key in the SERVED build — it drives '
+    + 'a genuine StripeAuthenticationError through the customer’s page. Here: secret=' + !!getStripe() + ', publishable=' + !!stripePublishableKey() + ', so the panel never '
     + 'renders and every clause below would assert a state this environment cannot reach. The key-free '
     + 'assertions live in scripts/pay-predicate-gate.mjs and ran; this leg is unproven until a key exists.');
 }

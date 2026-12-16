@@ -487,8 +487,19 @@ try {
     if (fix.cardId) await prisma.jobCard.delete({ where: { id: fix.cardId } }).catch(() => {});
     if (fix.cardId2) await prisma.jobCard.delete({ where: { id: fix.cardId2 } }).catch(() => {});
     await prisma.vehicle.delete({ where: { id: fix.vehId } }).catch(() => {});
+    // THE TWO ROWS THIS TEARDOWN USED TO LEAVE BEHIND. The freeze fixture creates a vehicle, a
+    // customer AND a card; only the card was deleted, and the verification below counted only
+    // `itemIds` and `vehId` — so it printed green while one 'Freeze Fixture' customer and one
+    // 'ZZ88 FRZ' vehicle accumulated per run. 73 of each had piled up by 2026-12-16. A clause that
+    // names what must survive catches only what you thought of: the count now names every id the
+    // fixture created, so an id added here later that is not torn down goes red instead of silent.
+    // Order matters — the card above holds FKs to both, so it must already be gone.
+    if (fix.vehId2) await prisma.vehicle.delete({ where: { id: fix.vehId2 } }).catch(() => {});
+    if (fix.custId2) await prisma.customer.delete({ where: { id: fix.custId2 } }).catch(() => {});
     const left = await prisma.vehicleDueItem.count({ where: { id: { in: fix.itemIds } } })
-      + await prisma.vehicle.count({ where: { id: fix.vehId } });
+      + await prisma.vehicle.count({ where: { id: { in: [fix.vehId, fix.vehId2].filter(Boolean) } } })
+      + await prisma.customer.count({ where: { id: { in: [fix.custId2].filter(Boolean) } } })
+      + await prisma.jobCard.count({ where: { id: { in: [fix.cardId, fix.cardId2].filter(Boolean) } } });
     check('teardown removed every fixture row (audit rows stay — append-only)', left === 0, `${left} left`);
   }
 }
