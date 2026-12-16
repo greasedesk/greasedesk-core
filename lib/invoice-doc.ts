@@ -22,6 +22,7 @@ import { refundState, type RefundState } from '@/lib/invoice-refund-state';
 import { COUNTED_STATUSES } from '@/lib/payments';
 import { presignGet } from '@/lib/r2';
 import { readVoidCorrections } from '@/lib/invoice-void';
+import { readOverdueLines } from '@/lib/advisory-lines';
 
 export type InvoiceDocLine = {
   description: string;
@@ -118,6 +119,10 @@ export type InvoiceDoc = {
    * customer's copy must not disagree with a reprint.
    */
   dueItemsBlock: string | null;
+  /** Which lines of dueItemsBlock were overdue when the document was raised, 1-based. NULL on every
+   *  invoice minted before 2026-12-16: the document does not say, so the renderers emphasise
+   *  nothing and reproduce the page that was handed over. See lib/advisory-lines. */
+  dueItemsOverdueLines: number[] | null;
   /** What this visit SORTED — findings closed as `fixed` on this card, frozen at issue. NULL on
    *  most invoices, and on every invoice minted before 2026-08-20. */
   workDoneBlock: string | null;
@@ -147,6 +152,7 @@ export async function buildInvoiceDoc(invoiceId: string, groupId: string): Promi
       account_name_snapshot: true, account_address_snapshot: true,
       vehicle_reg_snapshot: true, vehicle_desc_snapshot: true, vehicle_vin_snapshot: true, vehicle_mileage_snapshot: true, vat_registered_at_issue: true,
       due_items_snapshot: true,
+      due_items_overdue_snapshot: true,
       measured_snapshot: true,
       // NOT SELECTED until 26 Aug 2026, while the return below read `inv.work_done_snapshot` — so
       // it resolved `undefined ?? null` and every renderer saw null. The PDF and the screen both
@@ -263,6 +269,7 @@ export async function buildInvoiceDoc(invoiceId: string, groupId: string): Promi
       : { reg: inv.vehicle_reg_snapshot, desc: inv.vehicle_desc_snapshot, vin: inv.vehicle_vin_snapshot, mileage: inv.vehicle_mileage_snapshot },
     // FROZEN, always — no live branch. See the type above for why this differs from reg/VIN.
     dueItemsBlock: inv.due_items_snapshot ?? null,
+    dueItemsOverdueLines: readOverdueLines(inv.due_items_overdue_snapshot),
     measuredBlock: inv.measured_snapshot ?? null,
     // The old shape, recognised rather than guessed at: a document with a needs block and no
     // measured block was written when the two were one list.

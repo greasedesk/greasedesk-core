@@ -215,6 +215,32 @@ function britishDate(iso: string): string {
 }
 
 /**
+ * ── WHEN A WRITTEN DUE DATE ACTUALLY RUNS OUT ───────────────────────────────────────────────────
+ * The deadline, not the stored value. Two things make these differ:
+ *
+ *   · MONTH PRECISION. "due by May 2026" stores the 1st, and britishMonth exists precisely because
+ *     that day "was never meant". Treating the stored 1st as the deadline would call a document
+ *     dated 15 May late about something the customer still has a fortnight to do. The deadline is
+ *     the END of the month.
+ *   · THE DAY ITSELF IS NOT LATE. The mileage leg already rules that "EXACTLY ON THE TARGET IS DUE,
+ *     NOT OVERDUE"; a date has to agree, so the deadline runs to the last millisecond of its day.
+ *
+ * Parsed and built in UTC throughout: these are calendar dates, not instants, and a local-time
+ * parse moves them a day either side of midnight depending on the season.
+ *
+ * NULL for anything unparseable — and the caller then says nothing about it rather than guessing.
+ * A fragment we cannot read is not evidence that a deadline has passed.
+ */
+function dueDateDeadline(iso: string, precision?: 'day' | 'month'): Date | null {
+  const [y, m, d] = iso.split('-').map(Number);
+  if (!y || !m) return null;
+  // Day 0 of the NEXT month is the last day of this one, leap years included.
+  if (precision === 'month') return new Date(Date.UTC(y, m, 0, 23, 59, 59, 999));
+  if (!d) return null;
+  return new Date(Date.UTC(y, m - 1, d, 23, 59, 59, 999));
+}
+
+/**
  * ── WHAT THIS FUNCTION CANNOT SAY, AND THE OPTION IF IT EVER MUST ───────────────────────────────
  * There is no output here for "this finding has no clock". A battery advised for replacement before
  * winter is not due at the next service, not due on a defensible date (a November deadline would be
@@ -393,21 +419,73 @@ export function effectiveDueDate(
  *                            countdown, said positively.
  *   · date, next_service   — no mileage leg to express.
  */
-export function printedDueLabel(
+/**
+ * ── THE LABEL AND WHETHER IT SAYS "OVERDUE", DECIDED ONCE ───────────────────────────────────────
+ * printedNeedsBlock needs both: the words for the document, and which lines they marked, so a
+ * renderer can emphasise them without re-reading the prose. Deriving the second from the first with
+ * a regex over the text would be a check against the thing that produced it — and a renderer that
+ * styles by grepping for the word restyles every invoice ALREADY SENT, because the mileage leg has
+ * printed "overdue" since August 2026. So one function answers both questions and nothing downstream
+ * re-decides.
+ */
+function printedDueLabelParts(
   item: Pick<OpenDueItem, 'dueBasis' | 'dueDate' | 'dueMileage' | 'dueDatePrecision' | 'countdownMiles'>,
   atMiles?: number | null,
-): string {
+  /**
+   * ── THE DATE TO JUDGE AGAINST, AND WHY IT IS A PARAMETER ─────────────────────────────────────
+   * The invoice's OWN date (`documentDate ?? issuedAt`), never `new Date()`. dueLabel's parameter
+   * doc argued against the date leg on the grounds that "whether a DATE has passed depends on when
+   * you read the paper, and an invoice's text is frozen". That was right about NOW and says nothing
+   * against this: anchored to the document's date, a passed deadline is a fact about the VISIT,
+   * exactly as the departure odometer already made the mileage leg one. A document minted in June
+   * 2026 saying "was due by May 2026" says the same thing in 2030.
+   *
+   * OMITTED OR NULL → no date comparison at all, and every caller that passes nothing gets the
+   * wording it got before, byte for byte. That is the whole protection for invoices already issued,
+   * and it is the same contract `atMiles` already has one line above.
+   */
+  asOf?: Date | null,
+): { text: string; overdue: boolean } {
   const cd = item.countdownMiles;
-  const past = atMiles != null && item.dueMileage != null && atMiles >= item.dueMileage;
-  if (cd == null || past) return dueLabel(item, atMiles);
+  const milesPast = atMiles != null && item.dueMileage != null && atMiles >= item.dueMileage;
+  // THE MILEAGE LEG IS ANSWERED FIRST AND ITS WORDING DOES NOT MOVE. Once it has fired the
+  // either/or is closed, dueLabel already says so, and a document reprinting that sentence must
+  // reprint it unchanged — "also set for January 2025" half included.
+  if (milesPast) return { text: dueLabel(item, atMiles), overdue: true };
+
+  const deadline = asOf != null && item.dueDate != null ? dueDateDeadline(item.dueDate, item.dueDatePrecision) : null;
+  const datePast = deadline != null && (asOf as Date).getTime() > deadline.getTime();
+  if (datePast && item.dueDate != null) {
+    const when = item.dueDatePrecision === 'month' ? britishMonth(item.dueDate) : britishDate(item.dueDate);
+    // ── THE DATE CLOSES THE EITHER/OR, THE SAME WAY THE MILEAGE DOES ───────────────────────────
+    // The leg that fired takes the past tense; the other is stated as a fact of the SCHEDULE, which
+    // is true whether or not it has been reached. Mirrors the whichever_first branch in dueLabel
+    // exactly — including its reasoning that backdating BOTH legs would assert something the
+    // function is in no position to know.
+    if (item.dueBasis === 'whichever_first') {
+      const miles = item.dueMileage != null ? `${item.dueMileage.toLocaleString('en-GB')} miles` : 'a mileage';
+      return { text: `overdue — was due by ${when}, also set for ${miles}`, overdue: true };
+    }
+    if (item.dueBasis === 'date') return { text: `overdue — was due by ${when}`, overdue: true };
+  }
+
+  if (cd == null) return { text: dueLabel(item, atMiles), overdue: false };
   const miles = `${cd.toLocaleString('en-GB')} miles`;
   const when = (iso: string) => (item.dueDatePrecision === 'month' ? britishMonth(iso) : britishDate(iso));
   switch (item.dueBasis) {
-    case 'mileage': return `due in ${miles}`;
+    case 'mileage': return { text: `due in ${miles}`, overdue: false };
     case 'whichever_first':
-      return `due in ${miles} or by ${item.dueDate ? when(item.dueDate) : 'a date'}, whichever comes first`;
-    default: return dueLabel(item, atMiles);
+      return { text: `due in ${miles} or by ${item.dueDate ? when(item.dueDate) : 'a date'}, whichever comes first`, overdue: false };
+    default: return { text: dueLabel(item, atMiles), overdue: false };
   }
+}
+
+export function printedDueLabel(
+  item: Pick<OpenDueItem, 'dueBasis' | 'dueDate' | 'dueMileage' | 'dueDatePrecision' | 'countdownMiles'>,
+  atMiles?: number | null,
+  asOf?: Date | null,
+): string {
+  return printedDueLabelParts(item, atMiles, asOf).text;
 }
 
 /**
@@ -452,14 +530,44 @@ export function printedNeedsBlock(args: {
    *  NULL when unknown — the wording then stays exactly as it was. */
   atMiles?: number | null;
   items: Array<Pick<OpenDueItem, 'description' | 'dueBasis' | 'dueDate' | 'dueMileage' | 'timingInDescription' | 'dueDatePrecision' | 'countdownMiles'>>;
-}): string | null {
+  /** The document's OWN date, to judge written due dates against. Omitted or null → no date is
+   *  judged and every line reads exactly as it did before overdue-by-date existed, which is how an
+   *  invoice issued earlier reprints unchanged. See printedDueLabelParts. */
+  asOf?: Date | null;
+}): { text: string | null; overdueLines: number[] | null } {
   const lines: string[] = [];
+  // ── WHICH LINES SAY "OVERDUE", BY NUMBER ──────────────────────────────────────────────────────
+  // 1-based into the block, so `Invoice.due_items_overdue_snapshot` can be frozen beside the text
+  // and a renderer can emphasise those lines without parsing prose. THREE STATES, and the middle
+  // one carries real information:
+  //   null = no date was judged (no asOf). The document says nothing about overdue-ness, and a
+  //          renderer reading NULL leaves every line exactly as it has always rendered.
+  //   []   = judged, and nothing was overdue.
+  //   [2]  = line 2 was overdue as at asOf.
+  // An empty array where NULL belongs would tell every invoice already issued that its advisories
+  // had been judged and found clear — a claim none of them makes.
+  const overdue: number[] = [];
   if (args.motExpiry) {
     lines.push(`MOT Expiry ${args.motExpiry.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })}`);
   }
-  for (const it of args.items) lines.push(showsDueLabel(it) ? `${it.description} ${printedDueLabel(it, args.atMiles)}` : it.description);
-  if (!lines.length) return null;
-  return lines.map((l, i) => `(${i + 1}) ${l}`).join('\n');
+  // THE MOT LINE IS NEVER MARKED, and it is above this loop rather than excluded inside it. A DVSA
+  // expiry has no due basis to be past: whether an expired MOT belongs in this set is a real
+  // question and a different one, and answering it by accident here would be the wrong way to
+  // decide it.
+  for (const it of args.items) {
+    if (!showsDueLabel(it)) {
+      // The description already carries its own timing, so there is no label to judge and no
+      // marker to set. Unmarked, not "not overdue" — nothing was asked.
+      lines.push(it.description);
+      continue;
+    }
+    const part = printedDueLabelParts(it, args.atMiles, args.asOf);
+    lines.push(`${it.description} ${part.text}`);
+    if (part.overdue) overdue.push(lines.length);
+  }
+  const judged = args.asOf != null ? overdue : null;
+  if (!lines.length) return { text: null, overdueLines: args.asOf != null ? [] : null };
+  return { text: lines.map((l, i) => `(${i + 1}) ${l}`).join('\n'), overdueLines: judged };
 }
 
 /**

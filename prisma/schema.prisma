@@ -3942,6 +3942,30 @@ model Invoice {
   /// minted before 2026-08-21 means the three categories were written as ONE block in
   /// due_items_snapshot; that is how a renderer tells the shapes apart, so it is never backfilled.
   measured_snapshot  String?
+  /// WHICH ADVISORY LINES WERE OVERDUE AT ISSUE — a JSON array of 1-based line numbers into
+  /// due_items_snapshot, frozen beside the text it describes.
+  ///
+  /// ── WHY A SECOND COLUMN AND NOT A PARSE OF THE FIRST ──────────────────────────────────────
+  /// The block is plain text, so a renderer wanting to style the overdue lines in red has nothing
+  /// to go on but the words. Grepping each line for "overdue" would work — and would restyle every
+  /// invoice already in a customer's hands, because the mileage leg has printed that word since
+  /// August. Freeze-at-issue governs what the customer was TOLD, and a document that acquires
+  /// emphasis it was issued without is telling them something new.
+  ///
+  /// ── THREE STATES, AND THE MIDDLE ONE IS THE POINT ─────────────────────────────────────────
+  /// NULL = minted before overdue-by-date existed. The renderer takes the unstyled path and
+  ///        reproduces the page that was handed over. Never backfilled: it is not that we do not
+  ///        know which lines were overdue, it is that the document did not say.
+  /// []   = judged, and nothing was overdue. A DIFFERENT fact from NULL, and the reason this is
+  ///        Json? rather than Int[] — a Postgres array cannot be null through Prisma, so the two
+  ///        would have collapsed into one.
+  /// [2]  = line 2 was overdue as at this document's own date.
+  ///
+  /// Judged as at `date_issued`, never "now": whether a DATE has passed depends on when you read
+  /// the paper, and this document's text is frozen. The mileage leg was always safe to freeze
+  /// because the departure odometer is a fact about the visit; anchoring the date leg to the
+  /// document date makes it one too. See lib/due-items::printedDueLabel.
+  due_items_overdue_snapshot Json?
 
   @@unique([group_id, series, sequence_value]) // no duplicate sequence per tenant per series
   // THE DATABASE IS THE BACKSTOP against double-posting an imported invoice. commit.ts also

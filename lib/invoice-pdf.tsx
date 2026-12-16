@@ -13,12 +13,20 @@ import { formatMoney } from '@/lib/format-money';
 import { tServer } from '@/lib/server-i18n';
 import { showVatTotalLine } from '@/lib/invoice';
 import { vatPresentation, singleTotalPennies, MARGIN_SCHEME_STATEMENT } from '@/lib/margin-scheme';
+import { advisoryLines } from '@/lib/advisory-lines';
 
 const S = StyleSheet.create({
   page: { padding: 48, fontSize: 10, fontFamily: 'Helvetica', color: '#111827' },
   headerRow: { flexDirection: 'row', justifyContent: 'space-between', paddingBottom: 16, borderBottomWidth: 1, borderBottomColor: '#e5e7eb' },
   companyName: { fontSize: 14, fontFamily: 'Helvetica-Bold' },
   muted: { color: '#6b7280' },
+  // ── AN OVERDUE ADVISORY ──────────────────────────────────────────────────────────────────────
+  // #B91C1C is --danger from styles/globals.css, written as a literal because @react-pdf has no
+  // CSS variables; the PDF is always light, so the light value is the only one it can mean.
+  // BOLD AS WELL AS RED, and the bold is the part that matters: these print on mono lasers and get
+  // photocopied, and colour that survives neither cannot be what carries the meaning. The word
+  // "overdue" is in the frozen TEXT for the same reason — see lib/due-items::printedDueLabelParts.
+  overdueLine: { color: '#B91C1C', fontFamily: 'Helvetica-Bold' },
   docTitle: { fontSize: 18, fontFamily: 'Helvetica-Bold', textAlign: 'right' },
   number: { fontSize: 11, textAlign: 'right', marginTop: 2 },
   numberSecondary: { fontSize: 8, textAlign: 'right', marginTop: 1, color: '#666' },
@@ -273,8 +281,8 @@ function InvoicePdf({ doc, logo, pay }: { doc: InvoiceDoc; logo: Buffer | null; 
         {doc.combinedBlocks ? (
           <View style={{ marginTop: 14 }}>
             <Text style={[S.label, { marginBottom: 3 }]}>{t('advisory.heading')}</Text>
-            {(doc.dueItemsBlock ?? '').split('\n').map((line, i) => (
-              <Text key={i} style={S.muted}>{line}</Text>
+            {advisoryLines(doc.dueItemsBlock, doc.dueItemsOverdueLines).map((l) => (
+              <Text key={l.n} style={l.overdue ? [S.muted, S.overdueLine] : S.muted}>{l.text}</Text>
             ))}
           </View>
         ) : (
@@ -282,8 +290,13 @@ function InvoicePdf({ doc, logo, pay }: { doc: InvoiceDoc; logo: Buffer | null; 
             {doc.dueItemsBlock ? (
               <View style={{ marginTop: 14 }}>
                 <Text style={[S.label, { marginBottom: 3 }]}>{t('needs.heading')}</Text>
-                {doc.dueItemsBlock.split('\n').map((line, i) => (
-                  <Text key={i} style={S.muted}>{line}</Text>
+                {/* STYLED FROM THE FROZEN MARKERS, NEVER FROM THE WORDS. doc.dueItemsOverdueLines
+                    is NULL on every invoice minted before 2026-12-16, and advisoryLines then marks
+                    nothing — so an older document prints exactly as it was sent. Deciding per line
+                    by searching the text for "overdue" would have reddened the mileage advisories
+                    on documents customers already hold. See lib/advisory-lines. */}
+                {advisoryLines(doc.dueItemsBlock, doc.dueItemsOverdueLines).map((l) => (
+                  <Text key={l.n} style={l.overdue ? [S.muted, S.overdueLine] : S.muted}>{l.text}</Text>
                 ))}
               </View>
             ) : null}

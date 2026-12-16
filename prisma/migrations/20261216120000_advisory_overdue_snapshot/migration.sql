@@ -1,0 +1,19 @@
+-- @migration: additive
+--
+-- WHICH ADVISORY LINES WERE OVERDUE AT ISSUE — a JSON array of 1-based line numbers into
+-- Invoice.due_items_snapshot, so a renderer can style those lines without re-reading the prose.
+--
+-- NULLABLE WITH NO DEFAULT, AND THAT IS THE WHOLE MECHANISM. Every invoice already issued keeps
+-- NULL, and NULL is what the renderers read as "minted before this existed" — they take the
+-- unstyled path and reproduce the page the customer was handed. A DEFAULT of '[]' would have told
+-- every one of those documents that its advisories had been judged and none was overdue, which is
+-- a claim none of them makes. The empty array is reserved for documents minted from here on whose
+-- advisories genuinely were judged and none was overdue.
+--
+-- JSONB rather than INTEGER[] because a Postgres array cannot be null through Prisma: the two
+-- states that matter most here — not judged, and judged as clear — would have collapsed into one.
+--
+-- No deployed writer knows this column exists and none has to: the column is nullable, nothing
+-- reads it until the renderers ship, and an older writer omitting it leaves exactly the NULL that
+-- means what it should.
+ALTER TABLE "Invoice" ADD COLUMN "due_items_overdue_snapshot" JSONB;

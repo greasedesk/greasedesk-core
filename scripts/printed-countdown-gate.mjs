@@ -90,10 +90,20 @@ try {
   const di = readFileSync('lib/due-items.ts', 'utf8');
   // @scan-ok: the CALL SHAPE, not the identifier — `export function printedDueLabel(` matches the
   // bare name too, so counting that would find three and report the two builders as three.
-  const callers = [...di.matchAll(/printedDueLabel\(it,/g)].length;
-  // ONE, not two. printedMeasuredBlock takes no due items — it is tyre and battery readings — so it
-  // never called dueLabel either. printedNeedsBlock is the whole live surface.
-  check('printedDueLabel has exactly ONE live caller', callers === 1, `${callers} call sites`);
+  // printedDueLabelParts SINCE 2026-12-16, and the clause's subject is unchanged. The label and
+  // whether it says "overdue" are now decided together — printedNeedsBlock needs both, and deriving
+  // the second by regexing the first would be a check against the thing that produced it. So the
+  // work moved into printedDueLabelParts and printedDueLabel became a one-line wrapper over it.
+  // What this still asserts is what it always asserted: ONE live call site inside this file, so
+  // printedNeedsBlock is the whole printed surface. printedMeasuredBlock takes no due items — it is
+  // tyre and battery readings — so it never called either.
+  const callers = [...di.matchAll(/printedDueLabelParts\(it,/g)].length;
+  check('the printed label has exactly ONE live caller', callers === 1, `${callers} call sites`);
+  // AND THE WRAPPER IS STILL A WRAPPER. Two functions that each decide the wording is the shape
+  // this split could rot into: the document would then say one thing and the markers another.
+  check('  …and printedDueLabel only delegates, so there is ONE decision',
+    /export function printedDueLabel\([^)]*\)[\s\S]{0,160}?return printedDueLabelParts\(item, atMiles, asOf\)\.text;/.test(di),
+    'the moment it computes anything of its own, the text and the markers can disagree');
   const report = readFileSync('lib/intake-report.ts', 'utf8');
   // THE CALL SHAPE, not the bare name: the file now EXPLAINS why it does not use printedDueLabel,
   // so the word is present in prose and a bare-identifier scan reported correct code as broken.
@@ -105,10 +115,17 @@ try {
     'its job is to describe how documents minted before the split were built');
 
   // ── 6. THE BLOCK ACTUALLY CARRIES IT ─────────────────────────────────────────────────────────
-  const block = D.printedNeedsBlock({ motExpiry: null, atMiles: OUT, items: [withCd, noCd] });
+  // `.text` since 2026-12-16: printedNeedsBlock returns the block AND which of its lines were
+  // overdue, so the mint can freeze the markers beside the prose. No asOf is passed here — this
+  // section is about the countdown wording, and omitting it is the documented way to get exactly
+  // the wording that existed before. The strings below are unchanged.
+  const { text: block, overdueLines } = D.printedNeedsBlock({ motExpiry: null, atMiles: OUT, items: [withCd, noCd] });
   check('the printed block carries the countdown', /due in 37,000 miles/.test(block ?? ''), block);
   check('  …and the absolute for the row that has no countdown', /due at 99,767 miles/.test(block ?? ''),
     'both wordings on one document is truthful, not untidy — they were captured differently');
+  check('  …and asking for no date judgement reports NO judgement, not an empty one',
+    overdueLines === null,
+    `${JSON.stringify(overdueLines)} — [] would tell a document its advisories had been judged and found clear`);
 
   // ── 7. THE FREEZE, BOTH DIRECTIONS ───────────────────────────────────────────────────────────
   const site = await zzSite(prisma);

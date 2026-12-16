@@ -55,7 +55,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   const invoice = (await prisma.invoice.findFirst({
     where: { id: invoiceId, group_id: user.group_id },
-    select: { id: true, group_id: true, status: true, series: true, invoice_number: true, job_card_id: true, receipt_sent_at: true, vat_registered_at_issue: true, amount_paid_pennies: true, paid_at: true, date_paid: true, payment_method_snapshot: true, amendments: true, job_card: { select: { status: true } }, lines: { select: { id: true, line_total: true, line_vat: true } }, site: { select: { locale: true } } },
+    select: { id: true, group_id: true, status: true, series: true, invoice_number: true, job_card_id: true, receipt_sent_at: true, date_issued: true, vat_registered_at_issue: true, amount_paid_pennies: true, paid_at: true, date_paid: true, payment_method_snapshot: true, amendments: true, job_card: { select: { status: true } }, lines: { select: { id: true, line_total: true, line_vat: true } }, site: { select: { locale: true } } },
   })) as any;
   if (!invoice) return res.status(404).json({ message: 'Invoice not found.' });
 
@@ -186,10 +186,24 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         // An admin correcting a typo an hour later wants exactly that. One re-issuing in March
         // gets what the car needs in March, which is a real change to what the customer was told
         // — so it is named on the button rather than discovered afterwards.
-        const blocks = await computeNarrativeBlocks(tx, invoice.group_id, invoice.job_card_id);
+        // ── REBUILT FROM TODAY'S FINDINGS, JUDGED AS AT THE DOCUMENT'S OWN DATE ──────────────
+        // Two different questions, and conflating them would be the subtle half of this. WHICH
+        // findings appear is a matter of what is true now — that is what a re-issue is for, and the
+        // button says so. Whether a written deadline has PASSED is a matter of the document: an
+        // invoice raised on 15 June must not acquire "overdue — was due by September" because
+        // somebody corrected a typo in December. Passing `new Date()` here would have made the text
+        // depend on when the button was pressed, which is exactly what freeze-at-issue is for.
+        const blocks = await computeNarrativeBlocks(tx, invoice.group_id, invoice.job_card_id, invoice.date_issued);
         await tx.invoice.update({
           where: { id: invoice.id },
-          data: { due_items_snapshot: blocks.dueItemsBlock, measured_snapshot: blocks.measuredBlock, work_done_snapshot: blocks.workDone },
+          data: {
+            due_items_snapshot: blocks.dueItemsBlock,
+            // Rebuilt WITH its text, never apart from it: markers that outlived the prose they
+            // number would emphasise whichever line now sits at that position.
+            due_items_overdue_snapshot: blocks.dueItemsOverdue ?? Prisma.DbNull,
+            measured_snapshot: blocks.measuredBlock,
+            work_done_snapshot: blocks.workDone,
+          },
         });
         // ── AND THE DOCUMENT'S SUBJECT (ruling 2026-09-05) ───────────────────────────────────
         // An invoice is issued when PRESENTED and becomes a record when PAID, so an unlocked one is

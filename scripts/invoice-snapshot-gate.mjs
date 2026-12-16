@@ -61,9 +61,12 @@ try {
   const body = model.slice(0, model.indexOf('\n}'));
   const columns = [...body.matchAll(/^\s{2}([a-z_]*(?:snapshot|_at_issue))\s+\w/gm)].map((m) => m[1]);
   // 15 → 17 on 2026-09-03: the billed-party pair (account_name_snapshot, account_address_snapshot).
+  // 17 → 18 on 2026-12-16: due_items_overdue_snapshot, which numbers the overdue lines of
+  // due_items_snapshot and rebuilds with it. Raised here in the same commit that declares it, which
+  // is the only way this number is allowed to move.
   // PINNED, not loosened — the number is the whole point of the check. A new snapshot column must
   // move this line and the register in the same commit, which is what makes adding one a decision.
-  check('the schema still has the seventeen this was written against', columns.length === 17,
+  check('the schema still has the eighteen this was written against', columns.length === 18,
     `${columns.length}: ${columns.join(' ')}`);
   const undeclared = columns.filter((c) => !S.snapshotPolicy(c));
   check('every one is declared rebuild or frozen', undeclared.length === 0,
@@ -87,7 +90,7 @@ try {
   // the difference has to cost an edit rather than happen quietly. So both sides are numbers now:
   // eleven rebuilt, six protected, seventeen declared. Moving a column between them fails here
   // until somebody writes the new figure down.
-  check('eleven columns rebuild, six are protected', S.REBUILT_ON_REISSUE.length === 11 && notOnReissuePinned() === 6,
+  check('twelve columns rebuild, six are protected', S.REBUILT_ON_REISSUE.length === 12 && notOnReissuePinned() === 6,
     `${S.REBUILT_ON_REISSUE.length} rebuild / ${notOnReissuePinned()} protected`);
   // AND THE POSITIVE HALF NOW CARRIES THE LOAD. With six protected columns the ban proves less than
   // it did; with eleven rebuilt columns THIS proves more. It is the check that catches a column

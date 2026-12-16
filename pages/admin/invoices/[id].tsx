@@ -35,6 +35,7 @@ import { quoteRefund, refundConfirmationLines } from '@/lib/refund-quote';
 import { refundLines } from '@/lib/invoice-refund-state';
 import { RefundPanel } from '@/components/refund/RefundPanel';
 import { SALE_INVOICE_DATE_LOCKED } from '@/lib/stock-sale-rules';
+import { advisoryLines } from '@/lib/advisory-lines';
 
 type Line = { description: string; qty: number; unitPricePennies: number; vatRate: number; netPennies: number };
 type Totals = { breakdown: Array<{ rate: number; netPennies: number; vatPennies: number }>; netPennies: number; vatPennies: number; grossPennies: number };
@@ -90,6 +91,9 @@ type PageProps = {
    *  `printedDueItemsBlock`, which is a near-duplicate the invoice path does not call: that one
    *  also folds in tyre and battery lines, which the product keeps separate in measuredBlock. */
   dueItemsBlock: string | null;
+  /** Which of its lines were overdue when it was raised. NULL = minted before that was recorded, so
+   *  nothing is emphasised and the page reproduces the document as issued. */
+  dueItemsOverdueLines: number[] | null;
   workDoneBlock: string | null;
   measuredBlock: string | null;
   combinedBlocks: boolean;
@@ -102,6 +106,36 @@ type PageProps = {
   isAdmin: boolean;   // paid unlock visibility (server re-checks)
   jobCardId: string;
 };
+
+/**
+ * THE ADVISORY BLOCK, ONE LINE PER ELEMENT SO THE OVERDUE ONES CAN BE EMPHASISED.
+ *
+ * This was a single <p className="whitespace-pre-line">, which cannot style one line of itself. The
+ * emphasis comes from the FROZEN markers and never from the words: props.dueItemsOverdueLines is
+ * NULL on every invoice minted before 2026-12-16, advisoryLines then marks nothing, and the block
+ * renders exactly as it did — `block` on each span reproduces what whitespace-pre-line was doing.
+ * Searching each line for "overdue" would have been the one-line version of this and would have
+ * reddened mileage advisories on documents already in customers' hands.
+ *
+ * Bold AND red, not red alone: an invoice gets printed in black and white, and the word itself is
+ * in the frozen text so the sentence still reads when neither survives.
+ */
+function AdvisoryBlock({ block, overdueLines }: { block: string | null; overdueLines: number[] | null }) {
+  return (
+    <p className="text-sm text-muted">
+      {advisoryLines(block, overdueLines).map((l) => (
+        <span
+          key={l.n}
+          data-testid="advisory-line"
+          data-overdue={l.overdue ? 'true' : 'false'}
+          className={l.overdue ? 'block font-bold text-danger' : 'block'}
+        >
+          {l.text}
+        </span>
+      ))}
+    </p>
+  );
+}
 
 export default function InvoicePage(props: PageProps) {
   const { t } = useTranslation('invoice');
@@ -746,7 +780,7 @@ export default function InvoicePage(props: PageProps) {
           {props.combinedBlocks && props.dueItemsBlock && (
             <div className="mt-6 border-t border-line pt-4" data-testid="invoice-due-items">
               <p className="text-xs uppercase tracking-wide text-muted mb-1">{t('advisory.heading')}</p>
-              <p className="text-sm text-muted whitespace-pre-line">{props.dueItemsBlock}</p>
+              <AdvisoryBlock block={props.dueItemsBlock} overdueLines={props.dueItemsOverdueLines} />
             </div>
           )}
           {!props.combinedBlocks && props.measuredBlock && (
@@ -758,7 +792,7 @@ export default function InvoicePage(props: PageProps) {
           {!props.combinedBlocks && props.dueItemsBlock && (
             <div className="mt-6 border-t border-line pt-4" data-testid="invoice-due-items">
               <p className="text-xs uppercase tracking-wide text-muted mb-1">{t('needs.heading')}</p>
-              <p className="text-sm text-muted whitespace-pre-line">{props.dueItemsBlock}</p>
+              <AdvisoryBlock block={props.dueItemsBlock} overdueLines={props.dueItemsOverdueLines} />
             </div>
           )}
 
@@ -928,6 +962,7 @@ const invoiceSsp: GetServerSideProps<PageProps> = async (ctx) => {
       // has to copy each field across the SSR boundary by hand, which is the one hop the shared
       // builder cannot protect — and the hop where three of them were lost.
       dueItemsBlock: doc.dueItemsBlock ?? null,
+      dueItemsOverdueLines: doc.dueItemsOverdueLines,
       workDoneBlock: doc.workDoneBlock ?? null,
       measuredBlock: doc.measuredBlock ?? null,
       // DERIVED, never stored: a document with a needs block and no measured block was minted when

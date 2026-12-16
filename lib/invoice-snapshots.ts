@@ -99,6 +99,10 @@ export const INVOICE_SNAPSHOTS: readonly SnapshotPolicy[] = [
   // a re-issue is actually used for, and a real change when it happens months later. Named on the
   // re-issue control rather than discovered afterwards.
   { column: 'due_items_snapshot', policy: 'rebuild' },
+  // WHICH OF THOSE LINES WERE OVERDUE. Rebuild, and NOT a free choice: it numbers lines in
+  // due_items_snapshot, so a frozen marker set beside a rebuilt block would emphasise whichever
+  // line had moved into that position. The two are one artefact and share one policy.
+  { column: 'due_items_overdue_snapshot', policy: 'rebuild' },
   { column: 'measured_snapshot', policy: 'rebuild' },
   { column: 'work_done_snapshot', policy: 'rebuild' },
 ];

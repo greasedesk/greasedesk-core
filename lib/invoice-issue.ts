@@ -76,7 +76,8 @@ async function createInvoiceRow(
   // Built BEFORE the row is created, from what is true at this instant — the open findings on this
   // car plus the DVSA MOT expiry as it stands today. Same tx, so it cannot describe a different
   // moment from the rest of the document.
-  const { dueItemsBlock, measuredBlock, workDone } = await computeNarrativeBlocks(tx as Prisma.TransactionClient, groupId, jobCardId);
+  const { dueItemsBlock, measuredBlock, workDone, dueItemsOverdue } = await computeNarrativeBlocks(
+    tx as Prisma.TransactionClient, groupId, jobCardId, documentDate ?? issuedAt);
 
   const invoice = await tx.invoice.create({
     data: {
@@ -105,6 +106,12 @@ async function createInvoiceRow(
       // list changes as items are closed, and the MOT expiry moves when the car is retested, so a
       // live read would make a reprint disagree with the page the customer was handed.
       due_items_snapshot: dueItemsBlock,
+      // WHICH OF THOSE LINES WERE OVERDUE, frozen beside the text so the renderers never have to
+      // read the prose to find out. DbNull, not null: on a Json? column a bare null is JSON null —
+      // the value `null` inside the document — and only Prisma.DbNull writes the SQL NULL the
+      // renderers branch on. Unreachable from this path today (the mint always judges), and written
+      // this way so it stays correct if it ever is.
+      due_items_overdue_snapshot: dueItemsOverdue ?? Prisma.DbNull,
       measured_snapshot: measuredBlock,
       work_done_snapshot: workDone,
       company_vat_number_snapshot: identity.vatNumber,
@@ -274,14 +281,18 @@ export async function computeNarrativeBlocks(
   tx: Prisma.TransactionClient,
   groupId: string,
   jobCardId: string,
-): Promise<{ dueItemsBlock: string | null; measuredBlock: string | null; workDone: string | null }> {
+  /** The document's own date. Both callers pass one; optional only so a future caller has to decide
+   *  rather than inherit a default — null means "judge no dates", which is the pre-2026-12-16
+   *  wording exactly. */
+  asOf?: Date | null,
+): Promise<{ dueItemsBlock: string | null; measuredBlock: string | null; workDone: string | null; dueItemsOverdue: number[] | null }> {
   const card = (await tx.jobCard.findUnique({
     where: { id: jobCardId },
     // The two odometer columns ride along for the same reason mot_expiry does: they decide what
     // the block PRINTS, and must be read at mint with everything else it freezes.
     select: { id: true, odometer_in: true, odometer_out: true, vehicle: { select: { id: true, mot_expiry: true } } },
   })) as { id: string; odometer_in: number | null; odometer_out: number | null; vehicle: { id: string; mot_expiry: Date | null } | null } | null;
-  if (!card) return { dueItemsBlock: null, measuredBlock: null, workDone: null };
+  if (!card) return { dueItemsBlock: null, measuredBlock: null, workDone: null, dueItemsOverdue: null };
 
   // THE LATEST READING PER CORNER for this car — the tyre condition as it stood at mint, frozen
   // with everything else. A reading taken after this invoice must not change what it printed.
@@ -313,11 +324,19 @@ export async function computeNarrativeBlocks(
   // the honest comparison here: if nobody read the dash, the arrival figure is the last thing known
   // to be true, and a target already behind THAT is already behind the car whatever it did today.
   const endMiles = visitEndMileage({ odometerIn: card.odometer_in ?? null, odometerOut: card.odometer_out ?? null }).miles;
-  const dueItemsBlock = printedNeedsBlock({
+  // ── AND THE DATE THE WRITTEN DEADLINES ARE JUDGED AGAINST ──────────────────────────────────
+  // The DOCUMENT's own date, passed in by the caller — the mint passes `documentDate ?? issuedAt`
+  // and the re-issue passes the invoice's existing date_issued, so a document corrected in December
+  // still judges its advisories as at the day it was raised. `new Date()` here would have been the
+  // thing dueLabel's parameter doc warned against: a text that changes meaning with when it is
+  // rebuilt. See lib/due-items::printedDueLabelParts.
+  const needs = printedNeedsBlock({
     motExpiry: (card.vehicle?.mot_expiry as Date | null) ?? null,
     items: await openDueItemsForVehicle(tx, groupId, card.vehicle?.id as string | undefined),
     atMiles: endMiles,
+    asOf,
   });
+  const dueItemsBlock = needs.text;
   const measuredBlock = printedMeasuredBlock({
     tyreLines: printedTyreLines([...latestTyre.values()]),
     batteryLine: batteryRow
@@ -336,7 +355,7 @@ export async function computeNarrativeBlocks(
       })).map((r) => ({ description: r.description, closedKind: r.closed_kind })))
     : null;
 
-  return { dueItemsBlock, measuredBlock, workDone };
+  return { dueItemsBlock, measuredBlock, workDone, dueItemsOverdue: needs.overdueLines };
 }
 
 /** The re-issue caller. Kept as its own name because the endpoint reads better for it. */
