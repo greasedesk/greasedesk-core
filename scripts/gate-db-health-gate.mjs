@@ -232,6 +232,48 @@ try {
   const photos = await prisma.jobCardPhoto.count({ where: { group_id: ZZ } });
   check('no standing photo on ZZ', photos === 0,
     `${photos} — tenant-export-gate asserts an EXACT photo count over its own fixtures`);
+
+  // ── EVERY PAID FIGURE THE SEED PLANTS HAS A LEDGER ROW BEHIND IT ────────────────────────────
+  // Not a count of payments — a count of invoices that claim money with nothing to justify it,
+  // which is the shape payment-invariant-gate goes red on. Asserted across ALL seeded tenants and
+  // not just ZZ: the fifteen Marketbridge invoices were added with no Payment rows, and the ZZ-only
+  // clauses above all stayed green while a tenant-wide invariant broke. The sum is checked too,
+  // because a ledger row for the wrong amount satisfies a count and fails reconciliation.
+  // Resolved by `ref`, which is @unique — never findFirst by NAME, which groups legitimately share.
+  const SEEDED = (await prisma.group.findMany({
+    where: { ref: { in: ['GB-GD2141', 'US-GD2175', 'GB-GDZZNV', 'GB-GD2369', 'GB-GD2236'] } },
+    select: { id: true },
+  })).map((g) => g.id);
+  check('the invariant below is scoped to all five seeded tenants', SEEDED.length === 5,
+    `${SEEDED.length} of 5 resolved — a short list would narrow the check without saying so`);
+  const claiming = await prisma.invoice.findMany({
+    where: { group_id: { in: SEEDED }, amount_paid_pennies: { not: null, gt: 0 } },
+    select: { id: true, invoice_number: true, group_id: true, amount_paid_pennies: true },
+  });
+  const sums = await prisma.payment.groupBy({
+    by: ['invoice_id'], where: { invoice_id: { in: claiming.map((i) => i.id) }, status: 'succeeded' },
+    _sum: { amount_pennies: true },
+  });
+  const paidFor = new Map(sums.map((r) => [r.invoice_id, r._sum.amount_pennies ?? 0]));
+  const noLedger = claiming.filter((i) => !paidFor.has(i.id));
+  check('every seeded invoice claiming payment has a Payment row', noLedger.length === 0,
+    `${noLedger.length} without one${noLedger.length ? `: ${noLedger.slice(0, 3).map((i) => i.invoice_number).join(', ')}` : ''} — payment-invariant-gate reports these tenant-wide`);
+  const mismatched = claiming.filter((i) => paidFor.has(i.id) && paidFor.get(i.id) !== i.amount_paid_pennies);
+  check('  …and the ledger AGREES with the figure on the document', mismatched.length === 0,
+    `${mismatched.length} disagree${mismatched.length ? `: ${mismatched.slice(0, 3).map((i) => `${i.invoice_number} doc=${i.amount_paid_pennies} ledger=${paidFor.get(i.id)}`).join('; ')}` : ''}`);
+
+  // ── AND THE THIRD CATEGORY: A TENANT THAT ISSUES DOCUMENTS AND KEEPS NO LEDGER ──────────────
+  // payment-invariant-gate forbids a demo tenant any Payment row at all, which is why the seeded
+  // demo's invoices carry `status: 'paid'` and a NULL cache rather than a figure with rows behind
+  // it. Pinned here because it is the kind of shape a later "the seed should be more realistic"
+  // edit undoes without noticing: both of this seed's attempts at it broke one rule or the other.
+  const demoIds = (await prisma.group.findMany({ where: { is_demo: true }, select: { id: true } })).map((g) => g.id);
+  const demoLedger = await prisma.payment.count({ where: { group_id: { in: demoIds } } });
+  check('no demo tenant carries a Payment row', demoLedger === 0,
+    `${demoLedger} across ${demoIds.length} demo tenant(s) — payment-invariant-gate forbids any`);
+  const demoCache = await prisma.invoice.count({ where: { group_id: { in: demoIds }, amount_paid_pennies: { not: null } } });
+  check('  …nor a cached paid figure it could not justify', demoCache === 0,
+    `${demoCache} invoice(s) with a cache and no ledger available to back it`);
 } catch (e) {
   check('health check completed', false, describeError(e).slice(0, 300));
 } finally {

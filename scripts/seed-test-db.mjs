@@ -101,6 +101,9 @@ const ID = {
   cardInvD: '5eed0030-0000-4000-8000-000000000008',
   invD: '5eed0040-0000-4000-8000-000000000004',
   feeRate: '5eed0013-0000-4000-8000-000000000001',
+  kingsford: '5eed0050-0000-4000-8000-000000000001',
+  // MEASURED from demo-lifecycle-gate:115, which hardcodes it. Not a choice.
+  marketbridge: '70b802d9-ed8d-41c1-b16c-55baf052a8ea',
   cardInvA: '5eed0030-0000-4000-8000-000000000004',
   cardInvB: '5eed0030-0000-4000-8000-000000000005',
   cardInvC: '5eed0030-0000-4000-8000-000000000006',
@@ -750,14 +753,310 @@ try {
   });
   note('Group + Site + owner', 3, `ZZNV ${ZZNV_REF}`);
 
+  // ── THE TWO DEMO-SHAPED STAND-INS ───────────────────────────────────────────────────────────
+  // Six gates name GB-GD2369 and GB-GD2236 by REF, and one names 2236 by ID. These are synthetic
+  // tenants wearing those refs, not copies of anything: every figure below was made up here.
+  //
+  // SAFE TO WEAR THOSE REFS ON THIS DATABASE. group_ref_seq.last_value is 10392, so the sequence
+  // can only ever issue GB-GD10393 and upward — it cannot reach back and mint 2369 or 2236 for a
+  // real tenant, on this database. That is a fact about THIS database and nothing else; the same
+  // two refs belong to real garages on production, which is exactly why these stand-ins exist.
+  //
+  // The 2236 ID IS MEASURED, NOT CHOSEN: demo-lifecycle-gate:115 hardcodes
+  // 70b802d9-ed8d-41c1-b16c-55baf052a8ea in DECLARED_OUT_OF_SCOPE, with the comment that a dead
+  // entry must go RED rather than quietly excluding nothing. Any other id leaves that clause red.
+  const demoTenant = async ({ id, ref, name, email, isDemo, expires, reportingStart }) => {
+    await prisma.group.upsert({
+      where: { id },
+      update: { group_name: name, ref, is_demo: isDemo, is_internal: true, demo_expires_at: expires },
+      create: {
+        id, ref, group_name: name, billing_email: email, country_code: 'GB', tax_country_code: 'GB',
+        is_demo: isDemo, is_internal: true, demo_expires_at: expires,
+        ...(reportingStart ? { reporting_start_date: reportingStart } : {}),
+      },
+    });
+    if (reportingStart) {
+      await prisma.group.update({ where: { id }, data: { reporting_start_date: reportingStart } });
+    }
+    const st = await prisma.site.upsert({
+      where: { id: `${id.slice(0, 8)}-5eed-4000-8000-000000000001` },
+      update: { site_name: `${MARKER} ${name} workshop` },
+      create: {
+        id: `${id.slice(0, 8)}-5eed-4000-8000-000000000001`, group_id: id,
+        site_name: `${MARKER} ${name} workshop`,
+      },
+      select: { id: true },
+    });
+    return st;
+  };
+
+  // KINGSFORD — the sales demo. is_demo FALSE so it can still text, is_internal TRUE because it is
+  // ours: the pair never-subscribes-gate exists to keep apart, and the case that broke once.
+  const kingSite = await demoTenant({
+    id: ID.kingsford, ref: 'GB-GD2369', name: 'Kingsford Motors (synthetic)',
+    email: 'billing@kingsford.invalid', isDemo: false, expires: null,
+  });
+  // AND NO GroupBilling ROW. never-subscribes-gate:48 asserts `billing === null` — a demo that
+  // never subscribes has no billing record at all, which is a different claim from having one that
+  // says unsubscribed. Removed rather than skipped, so a re-run after a stray create still holds.
+  await prisma.groupBilling.deleteMany({ where: { group_id: ID.kingsford } });
+  note('Group + Site, NO billing', 2, 'Kingsford GB-GD2369');
+
+  // MARKETBRIDGE — the frozen reference demo. demo_expires_at NULL makes it IMMORTAL, which is what
+  // keeps the lifecycle sweep off it: the sweep purges on is_demo AND an expiry in the past.
+  const mbSite = await demoTenant({
+    id: ID.marketbridge, ref: 'GB-GD2236', name: 'Marketbridge Garage (synthetic)',
+    email: 'billing@marketbridge.invalid', isDemo: true, expires: null,
+    // AT THE FIRST RECORD, derived from the same arithmetic as the months below rather than typed:
+    // data-start-clip-gate compares the anchor against the tenant's earliest record, so a constant
+    // here would drift away from the data the moment the window moved.
+    reportingStart: new Date(Date.UTC(NOW.getUTCFullYear(), NOW.getUTCMonth() - 14, 1)),
+  });
+  await prisma.user.upsert({
+    where: { email: 'demo.owner.reference15@example.com' },
+    update: { group_id: ID.marketbridge, is_owner: true, is_active: true, primary_site_id: mbSite.id },
+    create: {
+      // THE EMAIL IS THE KEY, not a label. data-start-clip-gate:47 and rolling-12-gate:60 both look
+      // the tenant up THROUGH this address and then dereference the result, so a missing user is a
+      // TypeError rather than a red clause.
+      email: 'demo.owner.reference15@example.com', name: `${MARKER} Marketbridge owner`,
+      role: 'ADMIN', is_owner: true, is_active: true, group_id: ID.marketbridge,
+      primary_site_id: mbSite.id, passwordHash: await bcrypt.hash(FIXTURE_PASSWORD, 10),
+    },
+  });
+  note('Group + Site + owner', 3, 'Marketbridge GB-GD2236');
+
+  // ── WHAT THE DEMO GATES ASK OF THESE TENANTS BEYOND EXISTING ────────────────────────────────
+  // Making the Group row cleared four reds and left four, each asking for CONTENT rather than a
+  // tenant. Read from lib/setup-signals.ts rather than guessed: the nag has eight signals and names
+  // the six Kingsford was missing.
+  //
+  //   labour_rate    ServiceCatalogue LABOUR_HR with default_labour_rate NOT NULL
+  //   tax            Group.tax_default_rate_bp NOT NULL
+  //   resources      one Resource under a site of this group
+  //   employees      an ACTIVE CostPerson
+  //   company_number a non-blank Group.company_number
+  //   overheads      an ACTIVE Cost
+  //
+  // `subscription` and `location` already read done — the first through neverSubscribes(), which is
+  // the whole point of that tenant's flag pair, and the second from the site above.
+  await prisma.group.update({
+    where: { id: ID.kingsford },
+    data: { tax_default_rate_bp: 2000, company_number: 'SC555001' },
+  });
+  await prisma.serviceCatalogue.upsert({
+    where: { id: '5eed0051-0000-4000-8000-000000000001' },
+    update: { default_labour_rate: 72, site_id: kingSite.id },
+    create: {
+      id: '5eed0051-0000-4000-8000-000000000001', group_id: ID.kingsford, site_id: kingSite.id,
+      service_code: 'LABOUR_HR', name: `${MARKER} Labour (per hour)`, default_labour_rate: 72,
+    },
+  });
+  await prisma.resource.upsert({
+    where: { id: '5eed0052-0000-4000-8000-000000000001' },
+    update: { name: `${MARKER} Lift 1`, is_active: true },
+    create: {
+      id: '5eed0052-0000-4000-8000-000000000001', site_id: kingSite.id,
+      name: `${MARKER} Lift 1`, type: 'lift', display_order: 1, is_active: true,
+    },
+  });
+  await prisma.costPerson.upsert({
+    where: { id: '5eed0053-0000-4000-8000-000000000001' },
+    update: { is_active: true },
+    create: {
+      id: '5eed0053-0000-4000-8000-000000000001', group_id: ID.kingsford,
+      name: `${MARKER} Kingsford technician`, cost_type: 'salary', amount_pennies: 2_800_000,
+      is_chargeable: true, contracted_hours_per_day: 8, working_days: [1, 2, 3, 4, 5],
+      start_date: new Date('2025-01-06T00:00:00.000Z'), is_active: true,
+    },
+  });
+  await prisma.cost.upsert({
+    where: { id: '5eed0054-0000-4000-8000-000000000001' },
+    update: { is_active: true },
+    create: {
+      id: '5eed0054-0000-4000-8000-000000000001', group_id: ID.kingsford,
+      name: `${MARKER} Premises`, is_active: true,
+      cadence: 'monthly', active_from: new Date('2025-01-01T00:00:00.000Z'),
+    },
+  });
+  // A CUSTOMER IT CAN ACTUALLY TEXT. demo-subject-gate asks for one and says why in its own words:
+  // "the SMS demo cannot complete" without it. Both phone columns, because the derived one is what
+  // sendNotification reads and the raw one is what a human typed.
+  await prisma.customer.upsert({
+    where: { id: '5eed0055-0000-4000-8000-000000000001' },
+    update: { phone: '07700 900412', phone_e164: '+447700900412' },
+    create: {
+      id: '5eed0055-0000-4000-8000-000000000001', group_id: ID.kingsford, site_id: kingSite.id,
+      name: `${MARKER} Kingsford demo customer`, phone: '07700 900412', phone_e164: '+447700900412',
+    },
+  });
+  note('nag content + textable customer', 6, 'Kingsford GB-GD2369');
+
+  // MARKETBRIDGE NEEDS MONTHS THAT SOLD SOMETHING. rolling-12-gate asserts sold value is present in
+  // the months that sold something AND that none of them is "a zero row masquerading as a month" —
+  // so this plants a card and a paid invoice in each of the twelve months of its window, with
+  // varying amounts. data-start-clip-gate reads the earliest of them as the tenant's first record.
+  const mbCust = await prisma.customer.upsert({
+    where: { id: '5eed0056-0000-4000-8000-000000000001' },
+    update: {},
+    create: {
+      id: '5eed0056-0000-4000-8000-000000000001', group_id: ID.marketbridge, site_id: mbSite.id,
+      name: `${MARKER} Marketbridge customer`, phone: '07700 900413', phone_e164: '+447700900413',
+    },
+    select: { id: true },
+  });
+  const mbVeh = await prisma.vehicle.upsert({
+    where: { id: '5eed0057-0000-4000-8000-000000000001' },
+    update: {},
+    create: {
+      id: '5eed0057-0000-4000-8000-000000000001', group_id: ID.marketbridge,
+      registration: 'MB75 DEM', registration_normalized: 'MB75DEM', make: 'Seat', model: 'Leon',
+    },
+    select: { id: true },
+  });
+  // FIFTEEN MONTHS ENDING THIS ONE, not twelve fixed ones. The first version planted Sep 2025 to
+  // Aug 2026 and rolling-12-gate reported "0 of 12 months: none in the window" — its window is the
+  // twelve months ending NOW, which by then had moved to Dec 2026. A fixed range silently falls out
+  // of a rolling window as time passes, which is the same defect as an unbounded record falling out
+  // of every bounded query. Fifteen gives the window three months of margin at either end.
+  // AND A LABOUR RATE FOR THE SITE. lib/dashboard-tiles.ts:736 skips any invoice whose site has no
+  // rate — `if (rate == null) continue` — so without this row every month's revenue is dropped
+  // before it is counted, silently and with no error anywhere.
+  await prisma.serviceCatalogue.upsert({
+    where: { id: '5eed0051-0000-4000-8000-000000000002' },
+    // site_id IN THE UPDATE BRANCH. It was create-only, and the row already existed from an earlier
+    // run, so the fix changed nothing and the rate stayed invisible — the same upsert mistake this
+    // script already made once with the invoice dates.
+    update: { default_labour_rate: 78, site_id: mbSite.id },
+    create: {
+      id: '5eed0051-0000-4000-8000-000000000002', group_id: ID.marketbridge,
+      // site_id, NOT just group_id. lib/dashboard-tiles.ts:614 reads this table with
+      // `site_id: { in: siteIds }` and keys the rate BY SITE, so a group-level row with site_id NULL
+      // is invisible to it — while lib/setup-signals.ts:13 reads the same table ignoring site_id and
+      // reports the rate as configured. One table, two readers, one of them silently empty-handed.
+      site_id: mbSite.id,
+      service_code: 'LABOUR_HR', name: `${MARKER} Labour (per hour)`, default_labour_rate: 78,
+    },
+  });
+
+  // AND STAFF, BECAUSE CAPACITY IS WHAT MAKES A MONTH A MONTH. Two clauses asked for this without
+  // naming it: rolling-12-gate's "NONE of them is a zero row masquerading as a month" tests
+  // `sellableHours > 0`, and data-start-clip-gate divides by a utilisation ratio that is null
+  // without sellable hours — reaching it as a TypeError on toFixed rather than a red clause.
+  // Capacity counts only people employed IN the window, so these start before the first invoice.
+  // ONE technician, not three, and REAL monthly hours. The first version gave Marketbridge three
+  // staff and two charged hours a month, which is a utilisation of 0.27% — arithmetically fine and
+  // useless to data-start-clip-gate, whose subject is that a clipped window and an unclipped one
+  // DIFFER by more than five points. Two tiny ratios differ by almost nothing. One person at ~168
+  // sellable hours a month against ~100 charged lands near 60%, and the months with capacity but no
+  // sales (capacity starts two months before the first invoice, on purpose) dilute the unclipped
+  // figure enough for the difference to be visible.
+  for (let k = 0; k < 1; k++) {
+    const pid = `5eed005c-0000-4000-8000-00000000000${k + 1}`;
+    await prisma.costPerson.upsert({
+      where: { id: pid },
+      update: { is_active: true },
+      create: {
+        id: pid, group_id: ID.marketbridge, name: `${MARKER} Marketbridge technician ${k + 1}`,
+        cost_type: 'salary', amount_pennies: 2_600_000 + k * 200_000, is_chargeable: true,
+        contracted_hours_per_day: 8, working_days: [1, 2, 3, 4, 5], is_active: true,
+        start_date: new Date(Date.UTC(NOW.getUTCFullYear(), NOW.getUTCMonth() - 17, 1)),
+      },
+    });
+    await prisma.costAllocation.upsert({
+      where: { id: `5eed005d-0000-4000-8000-00000000000${k + 1}` },
+      update: {},
+      create: {
+        id: `5eed005d-0000-4000-8000-00000000000${k + 1}`, group_id: ID.marketbridge,
+        cost_person_id: pid, site_id: mbSite.id, percent: 100,
+      },
+    });
+  }
+  note('CostPerson + allocation', 2, 'Marketbridge GB-GD2236');
+
+  let mbRows = 0;
+  const MB_MONTHS = 15;
+  const mbFirst = new Date(Date.UTC(NOW.getUTCFullYear(), NOW.getUTCMonth() - (MB_MONTHS - 1), 14));
+  for (let i = 0; i < MB_MONTHS; i++) {
+    const when = new Date(Date.UTC(mbFirst.getUTCFullYear(), mbFirst.getUTCMonth() + i, 14));
+    const cardId = `5eed0058-0000-4000-8000-0000000000${String(i + 10)}`;
+    const invId = `5eed0059-0000-4000-8000-0000000000${String(i + 10)}`;
+    const netPounds = 180 + i * 25;   // varying, so no month is a copy of another
+    const grossPennies = Math.round(netPounds * 1.2 * 100);
+    await prisma.jobCard.upsert({
+      where: { id: cardId },
+      update: {},
+      create: {
+        id: cardId, group_id: ID.marketbridge, site_id: mbSite.id, customer_id: mbCust.id,
+        vehicle_id: mbVeh.id, status: 'paid', is_comeback: false, created_at: when,
+        garage_notes: `${MARKER} reference demo month ${i + 1}`,
+      },
+    });
+    await prisma.jobCardItem.upsert({
+      where: { id: `5eed005a-0000-4000-8000-0000000000${String(i + 10)}` },
+      update: {},
+      create: {
+        id: `5eed005a-0000-4000-8000-0000000000${String(i + 10)}`, job_card_id: cardId,
+        item_type: 'labour', description: `${MARKER} service`, qty: 1, unit_price: netPounds, unit_cost: Math.round(netPounds * 0.4),
+      },
+    });
+    await prisma.invoice.upsert({
+      where: { id: invId },
+      // amount_paid_pennies in the UPDATE branch as well: these rows already exist carrying a
+      // figure, and a create-only fix changes nothing on a second run. That exact mistake has been
+      // made twice in this file already (the invoice dates, then the line item_type).
+      update: { date_issued: when, date_paid: when, issued_at: when, paid_at: when, amount_paid_pennies: null },
+      create: {
+        id: invId, group_id: ID.marketbridge, site_id: mbSite.id, job_card_id: cardId,
+        series: 'chargeable', sequence_value: 5000 + i, invoice_number: `MB-${5000 + i}`,
+        status: 'paid',
+        company_name_snapshot: 'Marketbridge Garage (synthetic)',
+        customer_name_snapshot: `${MARKER} Marketbridge customer`,
+        vehicle_reg_snapshot: 'MB75 DEM', vehicle_desc_snapshot: 'Seat Leon',
+        vat_registered_at_issue: true,
+        date_issued: when, issued_at: when, date_paid: when, paid_at: when,
+        // NO CACHED PAID FIGURE, AND NO Payment ROW — and the two facts are the same decision.
+        // payment-invariant-gate holds two rules that both apply to this tenant:
+        //   "nothing carries a paid figure without a ledger row to justify it"  (keyed on the CACHE)
+        //   "no demo-tenant payment row exists while the demo is frozen"        (keyed on is_demo)
+        // The first version of these rows set amount_paid_pennies and no Payment, which broke rule
+        // one. Adding fifteen Payment rows then broke rule two. Neither rule is wrong and neither
+        // deserves an override: a demo tenant is a THIRD category, one that issues documents and
+        // keeps no ledger, and its consistent shape is a paid STATUS with no cached figure behind
+        // it. `status: 'paid'` is what rolling-12-gate and data-start-clip-gate read; the cache is
+        // what the invariant reads. Setting it null satisfies both, and asserts the category.
+        amount_paid_pennies: null,
+      },
+    });
+    await prisma.invoiceLine.upsert({
+      where: { id: `5eed005b-0000-4000-8000-0000000000${String(i + 10)}` },
+      update: { item_type: 'labour', labour_hours: 100, unit_price: netPounds, line_total: netPounds },
+      create: {
+        id: `5eed005b-0000-4000-8000-0000000000${String(i + 10)}`, invoice_id: invId,
+        // item_type 'labour' AND labour_hours. lib/charged-labour.ts:124 reads item_type first and
+        // returns zero centihours for anything else, so a line without it is revenue the sold tile
+        // cannot see: the first version of these rows had neither, and rolling-12-gate reported
+        // "0 of 12 months: none in the window" against fifteen paid invoices sitting right there.
+        item_type: 'labour', labour_hours: 100,
+        description: `${MARKER} service`, qty: 1, unit_price: netPounds,
+        line_total: netPounds, line_vat: Math.round(netPounds * 0.2 * 100) / 100, vat_rate: 20, unit_cost: Math.round(netPounds * 0.4),
+      },
+    });
+    mbRows += 4;
+  }
+  note('15 months of cards + issued invoices (no ledger)', mbRows, 'Marketbridge GB-GD2236');
+
+  // CLEARING UP AFTER AN EARLIER VERSION OF THIS SEED. It created one Payment per Marketbridge
+  // invoice; the rows above no longer do, and an upsert never removes what it stopped writing.
+  const mbPaid = await prisma.payment.deleteMany({ where: { group_id: ID.marketbridge } });
+  if (mbPaid.count) note('removed stale demo Payment rows', mbPaid.count, 'Marketbridge GB-GD2236');
+
   // ── AND WHAT IS STILL NOT HERE ──────────────────────────────────────────────────────────────
   say('\n── deliberately NOT created ───────────────────────────────────────────────');
   say('  StockDisposal on ZZ        after-sale-gate requires zero');
   say('  vehicle_sale invoice on ZZ historical-sale-gate requires zero');
   say('  ProviderConnection on ZZ   consent-reach-gate declines on any');
   say('  DueItemLine on ZZ          quote-line-order-gate sweeps them tenant-wide');
-  say('  demo-shaped tenants        the demo refs are declared in lib/demo-tenants, which is');
-  say('                             application code — see the report, this is not decided yet');
 
   const total = made.reduce((n, m) => n + m.n, 0);
   say(`\n${total} rows across ${made.length} categories. Re-running changes nothing.`);
