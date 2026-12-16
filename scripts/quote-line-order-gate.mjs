@@ -26,11 +26,18 @@
  * Fixtures on ZZ Gate Garage only. Never TMBS.
  */
 import './_gate-preflight.mjs';
-const { gatePrisma, zzSite, serverReady, describeError, gateOrigin, declineToRun , onTeardown} = await import('./_gate-preflight.mjs');
+const { gatePrisma, zzSite, serverReady, describeError, gateOrigin, declineToRun, onTeardown, declineClause, reportDeclined } = await import('./_gate-preflight.mjs');
 import './_ts.mjs';
 const { issueInvoiceForCard, snapshotInvoiceLines } = await import('../lib/invoice-issue.ts');
 const { chromium } = await import('playwright-core');
 const prisma = await gatePrisma();
+// ── THE PREMISE FOR THE BLAST-RADIUS CLAUSE, READ BEFORE ANY FIXTURE ───────────────────────────
+// One clause of fifty-five reads TMBS. Settled here, above the fixture block, so the decline is
+// decided before this gate writes anything to ZZ.
+const declined = [];
+const R_TMBS = 'the gate asserts real TMBS production data, which gates cannot reach by design';
+const TMBS_HERE = !!(await prisma.group.findUnique({
+  where: { id: '854d38e7-6dd4-4836-af61-a0d169639a78' }, select: { id: true } }));
 
 const ZZ = 'c75ac44e-250a-4c90-98ba-a8326e98dad5';
 const CUST = 'Quote Line Order Holder';
@@ -523,9 +530,14 @@ try {
 
   // ── 12. THE JUNE GOLDEN IS UNMOVED — VERIFIED, NOT REISSUED ──────────────────────────────────
   console.log('\n— and June has not moved —');
+  // THE BLAST-RADIUS CLAUSE. It asks whether this gate's writes reached a tenant it must never
+  // touch, and `june === 46` answers that only while TMBS is reachable: on the gate database the
+  // count is 0 and the clause reports a disaster that cannot happen here. Declined, not deleted —
+  // on any database that does hold TMBS it still has to pass.
   const june = await prisma.invoice.count({ where: { group_id: '854d38e7-6dd4-4836-af61-a0d169639a78',
     date_issued: { gte: new Date('2026-06-01'), lt: new Date('2026-07-01') } } });
-  check('TMBS still has its 46 June invoices, untouched by this gate', june === 46, String(june));
+  if (!TMBS_HERE) declineClause(declined, 'TMBS still has its 46 June invoices, untouched by this gate', R_TMBS);
+  else check('TMBS still has its 46 June invoices, untouched by this gate', june === 46, String(june));
 } catch (e) {
   console.log(`\n✗ THREW: ${String(e?.stack ?? e).slice(0, 900)}`);
   out.push('F');
@@ -551,6 +563,7 @@ try {
   }
   const f = out.filter((x) => x === 'F').length;
   console.log(`\n${f} failures of ${out.length}`);
+  reportDeclined(declined);
   await prisma.$disconnect();
   process.exit(f ? 1 : 0);
 }

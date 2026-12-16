@@ -352,6 +352,34 @@ export function declineIfLimiterExhausted(bodyText) {
   return true;
 }
 
+/**
+ * ── A SINGLE CLAUSE WHOSE PREMISE IS ABSENT, WHERE THE GATE ITSELF STILL HAS WORK ───────────────
+ * declineToRun is whole-gate and calls process.exit. That is the right answer when the gate's
+ * SUBJECT is missing, and the wrong one when three clauses of thirty read a tenant the gate can no
+ * longer reach: declining the lot reports a gate as untested while twenty-seven real assertions sat
+ * there ready to run. Measured before this was written — costbase-clip 5 TMBS clauses of 12,
+ * wage-per-month 1 of 11, due-timing 3 of 30 — so whole-gate declines would have discarded 7, 10
+ * and 27 passing clauses to silence 5, 1 and 3 environmental reds.
+ *
+ * A declined clause is NOT a pass. It is printed, named, and counted in its own category, and it is
+ * kept OUT of the `N failures of M` denominator — the suite's own rule that unaccounted is its own
+ * category, applied one clause down. The premise is read once, at the top of the gate and before
+ * any fixture exists, so a decline never strands rows on a tenant.
+ */
+export function declineClause(declined, name, reason) {
+  declined.push({ name, reason });
+  console.log(`\u2298 ${name}  — DECLINED: ${reason}`);
+  return false;
+}
+
+/** Prints the declined block. Call it beside the failures line, never instead of it. */
+export function reportDeclined(declined) {
+  if (!declined?.length) return;
+  console.log(`\n${declined.length} clause(s) DECLINED — premise absent, so neither tested nor failed:`);
+  for (const d of declined) console.log(`  \u2298 ${d.name}`);
+  console.log('  The failures line above counts only clauses that ran. These are not in its denominator.');
+}
+
 export function declineToRun(reason) {
   console.log(`\nUNRUN — ${reason}`);
   console.log('  Nothing was tested. This is not a failure of the code under test.');

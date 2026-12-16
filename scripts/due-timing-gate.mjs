@@ -13,7 +13,7 @@
  * It also proves freeze-at-issue on the one document that can prove it. Fixtures on ZZ only.
  */
 import './_gate-preflight.mjs';
-const { gatePrisma, zzSite, describeError } = await import('./_gate-preflight.mjs');
+const { gatePrisma, zzSite, describeError, declineClause, reportDeclined } = await import('./_gate-preflight.mjs');
 import './_ts.mjs';
 const { keyRegex } = await import('../lib/anchored-match.ts');
 const B = await import('../lib/battery.ts');
@@ -35,6 +35,15 @@ const FROZEN = await prisma.invoice.findFirst({
   where: { invoice_number: '100003220' },
   select: { due_items_snapshot: true, invoice_number: true },
 });
+
+// ── THE PREMISE FOR THE LAST FOUR CLAUSES ──────────────────────────────────────────────────────
+// FROZEN above is invoice 100003220 — the one real document in the production database carrying a
+// due-items block, and the only thing that can prove freeze-at-issue. Four of this gate's thirty
+// clauses read it; the other twenty-six plant a battery fixture on ZZ and hold anywhere, so they
+// keep running. The premise is settled here, before the fixture block below.
+const declined = [];
+const R_TMBS = 'the gate asserts real TMBS production data, which gates cannot reach by design';
+const FROZEN_HERE = FROZEN?.due_items_snapshot != null;
 
 let fix = null;
 
@@ -179,14 +188,19 @@ console.log('\n— the one document that can prove freeze-at-issue —');
 const after = await prisma.invoice.findFirst({
   where: { invoice_number: '100003220' }, select: { due_items_snapshot: true },
 });
-check('the first-day invoice still exists', FROZEN?.due_items_snapshot != null && after?.due_items_snapshot != null);
-check('  …byte-for-byte unchanged by this slice', after?.due_items_snapshot === FROZEN?.due_items_snapshot);
-check('  …still carrying the contradiction, on purpose',
+if (!FROZEN_HERE) declineClause(declined, 'the first-day invoice still exists', R_TMBS);
+else check('the first-day invoice still exists', FROZEN?.due_items_snapshot != null && after?.due_items_snapshot != null);
+if (!FROZEN_HERE) declineClause(declined, '  …byte-for-byte unchanged by this slice', R_TMBS);
+else check('  …byte-for-byte unchanged by this slice', after?.due_items_snapshot === FROZEN?.due_items_snapshot);
+if (!FROZEN_HERE) declineClause(declined, '  …still carrying the contradiction, on purpose', R_TMBS);
+else check('  …still carrying the contradiction, on purpose',
   /Replace\. due at the next service/.test(after?.due_items_snapshot ?? ''),
   'a known artefact of the first day — rewriting it would be the worse error');
-check('  …and the pre-floor rating it was measured against',
+if (!FROZEN_HERE) declineClause(declined, '  …and the pre-floor rating it was measured against', R_TMBS);
+else check('  …and the pre-floor rating it was measured against',
   /against 9 CCA EN/.test(after?.due_items_snapshot ?? ''));
 
 console.log(`\n${out.filter((c) => c === 'F').length} failures of ${out.length}`);
+reportDeclined(declined);
 await prisma.$disconnect();
 process.exit(out.includes('F') ? 1 : 0);

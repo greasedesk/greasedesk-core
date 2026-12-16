@@ -31,7 +31,7 @@
  * asserted field by field in teardown.
  */
 import './_gate-preflight.mjs';
-const { gatePrisma, explainIfClientStale, serverReady, describeError, gateOrigin, ZZ_RESTING_INTERNAL } = await import('./_gate-preflight.mjs');
+const { gatePrisma, explainIfClientStale, serverReady, describeError, gateOrigin, ZZ_RESTING_INTERNAL, declineClause, reportDeclined } = await import('./_gate-preflight.mjs');
 import './_ts.mjs';
 const { chromium } = await import('/Users/hugh/Developer/greasedesk-core/node_modules/playwright-core/index.mjs');
 const { readFileSync } = await import('node:fs');
@@ -40,6 +40,13 @@ const prisma = await gatePrisma();
 
 const ZZ = 'c75ac44e-250a-4c90-98ba-a8326e98dad5';
 const TMBS = '854d38e7-6dd4-4836-af61-a0d169639a78';
+// ── THE PREMISE, AND WHY THIS ONE MATTERED MOST ────────────────────────────────────────────────
+// `tmbs?.is_internal !== true` PASSED BY ABSENCE: with no TMBS row the lookup returns null,
+// null?.is_internal is undefined, and undefined !== true is green. The clause reported that TMBS is
+// not internal on a database where TMBS does not exist — the strongest possible form of a guard
+// whose premise has expired. Declining it says the true thing instead.
+const declined = [];
+const R_TMBS = 'the gate asserts real TMBS production data, which gates cannot reach by design';
 const BASE = gateOrigin();
 const out = [];
 const check = (n, ok, d = '') => { out.push(ok ? 'P' : 'F'); console.log(`${ok ? '✓' : '✗'} ${n}${d ? `  — ${d}` : ''}`); };
@@ -168,7 +175,8 @@ try {
   // counts, forecast and revenue is a separate decision nobody has made. It is no longer free, so
   // this is now the only claim the gate makes about it — and it is the one that still matters.
   const tmbs = await prisma.group.findUnique({ where: { id: TMBS }, select: { is_internal: true } });
-  check('TMBS is NOT internal', tmbs?.is_internal !== true,
+  if (!tmbs) declineClause(declined, 'TMBS is NOT internal', R_TMBS);
+  else check('TMBS is NOT internal', tmbs?.is_internal !== true,
     `is_internal=${tmbs?.is_internal} — free says "pays nothing", internal says "ours", and they are different claims`);
 } catch (e) {
   check('gate run completed', false, describeError(e).slice(0, 300));
@@ -196,5 +204,6 @@ try {
 }
 
 console.log(`\n${out.filter((x) => x === 'F').length} failures of ${out.length}`);
+reportDeclined(declined);
 await prisma.$disconnect();
 process.exit(out.includes('F') ? 1 : 0);

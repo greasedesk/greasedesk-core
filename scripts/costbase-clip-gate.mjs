@@ -23,7 +23,7 @@
  * argument; this gate is only about the two figures sharing a window.
  */
 import './_gate-preflight.mjs';
-const { gatePrisma, describeError } = await import('./_gate-preflight.mjs');
+const { gatePrisma, describeError, declineClause, reportDeclined } = await import('./_gate-preflight.mjs');
 import './_ts.mjs';
 const { readFileSync } = await import('node:fs');
 const T = await import('../lib/dashboard-tiles.ts');
@@ -36,6 +36,15 @@ const NOW = new Date('2026-08-29T12:00:00Z');
 const out = [];
 const check = (n, ok, d = '') => { out.push(ok ? 'P' : 'F'); console.log(`${ok ? '✓' : '✗'} ${n}${d ? `  — ${d}` : ''}`); };
 const prose = (f) => readFileSync(f, 'utf8').split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
+
+// ── THE PREMISE, READ BEFORE ANY WORK ──────────────────────────────────────────────────────────
+// Five of this gate's twelve clauses measure TMBS's real register, labour rate and wage bill. The
+// other seven — the window arithmetic and the elapsedLabel source checks — hold on any database, so
+// declining the whole gate would discard seven live assertions to silence five environmental reds.
+// The premise is read here, at the top, before the first query that depends on it.
+const declined = [];
+const R_TMBS = 'the gate asserts real TMBS production data, which gates cannot reach by design';
+const TMBS_HERE = !!(await prisma.group.findUnique({ where: { id: TMBS }, select: { id: true } }));
 
 try {
   const sites = (await prisma.site.findMany({ where: { group_id: TMBS }, select: { id: true } })).map((s) => s.id);
@@ -77,19 +86,23 @@ try {
   // deliberate edit moves it. The wage bill is a live payroll on a real tenant, and hardcoding it
   // would turn the next salary change into a failing gate that is telling the truth — so it is READ
   // and the RELATIONSHIP is asserted instead.
-  check('the costs half of the cost base is exactly the carried register', cb.overheadsPennies === 1_124_220,
+  if (!TMBS_HERE) declineClause(declined, 'the costs half of the cost base is exactly the carried register', R_TMBS);
+  else check('the costs half of the cost base is exactly the carried register', cb.overheadsPennies === 1_124_220,
     `${cb.overheadsPennies}p — £1,656.77 + £525.00 monthly x5, plus £800.00 annual spread over 12`);
-  check('  …and the cost base is the wage bill plus it, nothing else',
+  if (!TMBS_HERE) declineClause(declined, '  …and the cost base is the wage bill plus it, nothing else', R_TMBS);
+  else check('  …and the cost base is the wage bill plus it, nothing else',
     cb.costBasePennies === cb.wageBillPennies + cb.overheadsPennies,
     `${cb.costBasePennies} vs ${cb.wageBillPennies} + ${cb.overheadsPennies}`);
-  check('  …and it is no longer withheld', cb.registerEmpty === undefined && typeof cb.costBasePennies === 'number',
+  if (!TMBS_HERE) declineClause(declined, '  …and it is no longer withheld', R_TMBS);
+  else check('  …and it is no longer withheld', cb.registerEmpty === undefined && typeof cb.costBasePennies === 'number',
     `registerEmpty=${cb.registerEmpty}`);
   // BREAK-EVEN DERIVED, NOT COPIED. Reading the rate rather than writing 75 keeps this true when the
   // garage changes what it charges, and still catches the tile dividing by the wrong thing.
   const labour = await prisma.serviceCatalogue.findFirst({
     where: { group_id: TMBS, service_code: 'LABOUR_HR' }, select: { default_labour_rate: true } });
   const ratePounds = Number(labour?.default_labour_rate ?? 0);
-  check('break-even is the cost base at the labour rate', ratePounds > 0
+  if (!TMBS_HERE) declineClause(declined, 'break-even is the cost base at the labour rate', R_TMBS);
+  else check('break-even is the cost base at the labour rate', ratePounds > 0
     && cb.breakEvenCentihours === Math.round((cb.costBasePennies / (ratePounds * 100)) * 100),
     `${(cb.breakEvenCentihours / 100).toFixed(2)}h at £${ratePounds}/hr against £${(cb.costBasePennies / 100).toFixed(2)}`);
 
@@ -100,7 +113,8 @@ try {
   // The wage half of the old monthly cost base, measured when this gate was written. Kept as the
   // ORDER OF MAGNITUDE the check needs, not as a figure anything reads.
   const oneMonthWages = 717_501 - 223_501;
-  check('  …and the windowed total moved with it, not just the window',
+  if (!TMBS_HERE) declineClause(declined, '  …and the windowed total moved with it, not just the window', R_TMBS);
+  else check('  …and the windowed total moved with it, not just the window',
     pnl.wageBill < oneMonthWages * 12 * 0.8,
     `£${(pnl.wageBill / 100).toFixed(2)} over ${cb.months} months — twelve would be far more`);
 
@@ -112,7 +126,8 @@ try {
   // tile reported its window, which is the shape that makes a green check meaningless.
   // One window by CONSTRUCTION now — both tiles receive the same clipped context, so the check is
   // that they counted it the same, not that they each reported a window of their own.
-  check('break-even and sellable cover the SAME window',
+  if (!TMBS_HERE) declineClause(declined, 'break-even and sellable cover the SAME window', R_TMBS);
+  else check('break-even and sellable cover the SAME window',
     cb.months === w.months && ut.available != null,
     `costBase months ${cb.months}, window ${w.months}, sellable ${ut.available}`);
 
@@ -121,7 +136,8 @@ try {
   // the fix quietly rewriting every figure the garage already knows.
   const one = P.resolveMonthSpan({ mpreset: 'this_month' }, 4, NOW);
   const pnl1 = await T.MONTH_TILE_COMPUTES.pnl({ ...ctx, from: one.from, to: one.to, months: 1 });
-  check('a month inside the data is untouched', pnl1.months === 1 && pnl1.wageBill === 494_000,
+  if (!TMBS_HERE) declineClause(declined, 'a month inside the data is untouched', R_TMBS);
+  else check('a month inside the data is untouched', pnl1.months === 1 && pnl1.wageBill === 494_000,
     `months=${pnl1.months} £${(pnl1.wageBill / 100).toFixed(2)} — one month of payroll, unchanged by the clip`);
 
   // ── elapsedLabel REFUSES A SPAN IT CANNOT DESCRIBE ───────────────────────────────────────────
@@ -151,4 +167,5 @@ try {
 }
 const f = out.filter((x) => x === 'F').length;
 console.log(`\n${f} failures of ${out.length}`);
+reportDeclined(declined);
 process.exit(f ? 1 : 0);

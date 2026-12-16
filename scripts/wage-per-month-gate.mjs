@@ -27,7 +27,7 @@
  * wrong on a year, and the mistake reads as a plausible number.
  */
 import './_gate-preflight.mjs';
-const { gatePrisma, describeError, ZZ_GROUP } = await import('./_gate-preflight.mjs');
+const { gatePrisma, describeError, ZZ_GROUP, declineClause, reportDeclined } = await import('./_gate-preflight.mjs');
 import './_ts.mjs';
 const { readFileSync } = await import('node:fs');
 
@@ -36,12 +36,21 @@ const check = (n, ok, d = '') => { out.push(ok ? 'P' : 'F'); console.log(`${ok ?
 const m = (p) => p == null ? '—' : `£${(p / 100).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const prose = (f) => readFileSync(f, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 const TMBS = '854d38e7-6dd4-4836-af61-a0d169639a78';
+// ── THE PREMISE, READ BEFORE THE FIRST FIXTURE ─────────────────────────────────────────────────
+// Two of this gate's eleven clauses read TMBS's real payroll series; the other nine plant staff on
+// ZZ and hold anywhere. The read sits above the fixture creation on purpose — declineClause does
+// not exit, but deciding the premise here keeps the rule the same as declineToRun's: never strand
+// rows on a tenant because a premise turned out to be absent.
+const declined = [];
+const R_TMBS = 'the gate asserts real TMBS production data, which gates cannot reach by design';
 const MARK = 'ZZWPM';                       // throwaway rows, torn down by THIS identifier
 const d = (s) => new Date(`${s}T00:00:00.000Z`);
 
 let prisma, made = [];
 try {
   prisma = await gatePrisma();
+  // Read here because `prisma` is created inside this try, and still BEFORE the first fixture.
+  const TMBS_HERE = !!(await prisma.group.findUnique({ where: { id: TMBS }, select: { id: true } }));
   const T = await import('../lib/dashboard-tiles.ts');
   const M = await import('../lib/manpower.ts');
   const zzSites = (await prisma.site.findMany({ where: { group_id: ZZ_GROUP }, select: { id: true } })).map((s) => s.id);
@@ -102,10 +111,12 @@ try {
     series.push((await T.monthlyWageBill(TMBS, tSites, { from: f, to: new Date(Date.UTC(f.getUTCFullYear(), f.getUTCMonth() + 1, 1)) })).pennies);
   }
   const expected = [572_000, 572_000, 572_000, 572_000, 572_000, 572_000, 572_000, 355_333, 355_333, 494_000, 494_000, 494_000];
-  check('Sep–Mar is £5,720.00, Apr–May £3,553.33, Jun–Aug £4,940.00',
+  if (!TMBS_HERE) declineClause(declined, 'Sep–Mar is £5,720.00, Apr–May £3,553.33, Jun–Aug £4,940.00', R_TMBS);
+  else check('Sep–Mar is £5,720.00, Apr–May £3,553.33, Jun–Aug £4,940.00',
     series.every((v, i) => v === expected[i]), series.map(m).join(' '));
   const total = (await T.monthlyWageBill(TMBS, tSites, { from: d('2025-09-01'), to: d('2026-09-01') })).pennies;
-  check('  …and the twelve-month figure is their SUM, not one month times twelve',
+  if (!TMBS_HERE) declineClause(declined, '  …and the twelve-month figure is their SUM, not one month times twelve', R_TMBS);
+  else check('  …and the twelve-month figure is their SUM, not one month times twelve',
     total === series.reduce((a, b) => a + b, 0),
     `${m(total)} — the old rule read ${m(85_280_04 / 100 * 100)}`);
 
@@ -156,4 +167,5 @@ try {
 }
 
 console.log(`\n${out.filter((c) => c === 'F').length} failures of ${out.length}`);
+reportDeclined(declined);
 process.exit(out.includes('F') ? 1 : 0);
