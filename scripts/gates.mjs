@@ -283,6 +283,8 @@ const TIERS = {
     'battery-gate', 'bay-write-gate', 'closure-kind-gate', 'invoice-snapshot-gate', 'condition-visibility-gate', 'consent-reach-gate', 'intake-offer-gate',
     // SLOW, not core: it mints two documents, drives the admin page in a browser and renders a PDF.
     'advisory-overdue-gate',
+    // SLOW: six quotes, three staff doors and the customer link, plus the Quote tab in a browser.
+    'staff-accept-options-gate',
     'marketing-send-gate', 'messages-tab-gate', 'mot-capture-gate', 'mot-refresh-gate',
     'observations-gate', 'oil-level-gate', 'quote-invoice-sms-gate', 'service-schedule-gate',
     'tyre-form-memory-gate', 'phone-capture-timing', 'marketing-call-view-gate',

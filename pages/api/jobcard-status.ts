@@ -13,7 +13,8 @@ import { getVisibility } from '@/lib/site-visibility';
 import { applyCardTransition } from '@/lib/jobcard-transition';
 import { canAccessSite, canManageSite, requireCanWrite, requireTenantApi } from '@/lib/admin-guard';
 import { canIssueInvoice } from '@/lib/permissions';
-import { acceptQuote } from '@/lib/quote-acceptance';
+import { acceptQuote, staffAcceptRefusal } from '@/lib/quote-acceptance';
+import { normaliseSelection } from '@/lib/quote-options';
 import { findTransition, JobStatus, isBookedCard, stagesRemaining } from '@/lib/jobcard-status';
 import { refuseReopenNoShow, reopenNoShow } from '@/lib/no-show-reopen';
 import { refuseNoCharge, refuseReopen } from '@/lib/no-charge';
@@ -279,6 +280,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         await acceptQuote(tx, {
           groupId: scope.groupId, jobCardId, via: 'counter',
           actorUserId: scope.userId, attested: null, at: new Date(),
+          // THE THIRD DOOR gets the selection too. It is the least-used of the three — and that is
+          // the argument FOR wiring it, not against: a route that exists will be taken, and the one
+          // taken least is the one nobody will be watching when it refuses.
+          selection: normaliseSelection((req.body as { selection?: unknown } | undefined)?.selection),
         });
       } else {
         // THE SHARED WRITER (lib/jobcard-transition). The table is consulted again here, which is
@@ -452,8 +457,17 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     if (String((e as any)?.message ?? '').startsWith('IMPORT_ASSERT:')) {
       return res.status(409).json({ message: String((e as any).message).slice('IMPORT_ASSERT:'.length) });
     }
+    /**
+     * ACCEPTANCE REFUSALS, shared with the other two staff doors (lib/quote-acceptance). Reaching
+     * this on `to: 'accepted'` used to produce "Failed to update status." — the same generic
+     * sentence the comment above already names as a thing that masked a real explanation.
+     */
+    const refusal = staffAcceptRefusal(e);
+    if (refusal) return res.status(refusal.status).json({ code: refusal.code, message: refusal.message });
     console.error('Status transition error:', e);
-    return res.status(500).json({ message: 'Failed to update status.' });
+    // NAMES THE CODE: a refusal nobody can see is a refusal nobody can act on.
+    const code = String((e as any)?.message ?? '');
+    return res.status(500).json({ message: `Failed to update status${code ? ` (${code})` : ''}.` });
   }
   // Instant clearance: the receipt goes out NOW through the ONE send path (garage BCC, audited,
   // receipt_sent_at stamped). A failure leaves the visible "receipt not sent" state — resendable.

@@ -61,6 +61,55 @@ export type AcceptQuoteArgs = {
   selection?: Selection | null;
 };
 
+/**
+ * ── WHAT A STAFF DOOR SAYS WHEN ACCEPTANCE IS REFUSED ───────────────────────────────────────────
+ * acceptQuote throws CODES, which is right: it is a library and the sentence depends on who is
+ * reading it. The CUSTOMER's door turns them into customer sentences in pages/api/quote-respond.
+ * The three STAFF doors had no mapping at all, so every one of these fell into a catch-all and
+ * reached a receptionist as "Could not accept and book the job." — a sentence that names no cause
+ * and suggests no action, for a situation with an obvious one.
+ *
+ * ONE MAPPING FOR THE THREE DOORS, because they are three ways to make the same decision and a
+ * refusal that reads differently depending on which button was pressed teaches nobody anything.
+ *
+ * Returns NULL when the error is not an acceptance refusal — the caller then keeps its own
+ * handling, and its catch-all must NAME the code rather than swallow it.
+ */
+export type StaffAcceptRefusal = { status: number; code: string; message: string };
+
+export function staffAcceptRefusal(err: unknown): StaffAcceptRefusal | null {
+  const msg = String((err as { message?: unknown } | null)?.message ?? err ?? '');
+
+  // THE ONE THE GARAGE ACTUALLY HIT. It is not an error in any useful sense: the quote asked a
+  // question and the acceptance has to carry the answer. So it says which action is missing.
+  if (msg === 'SELECTION_REQUIRED') {
+    return { status: 400, code: 'selection_required',
+      message: 'This quote offers choices. Pick what the customer agreed to, then accept.' };
+  }
+  // The selection does not fit the offer — resolveSelection already wrote the sentence saying why
+  // (“Bronze service” was chosen twice, a pick-one with two picked, extras without their base), so
+  // passing it through beats paraphrasing a rule this function would then own a second copy of.
+  if (msg.startsWith('SELECTION_REFUSED:')) {
+    return { status: 409, code: 'selection_refused',
+      message: `That selection does not fit the quote: ${msg.slice('SELECTION_REFUSED:'.length)}.` };
+  }
+  // THE QUOTE ITSELF IS THE PROBLEM, not the choice — it went out in a shape that cannot be
+  // resolved. Staff can act on this one (re-send it), which is why it does not get the customer's
+  // “ask the garage” wording.
+  if (msg.startsWith('OPTIONS_UNSENDABLE:')) {
+    return { status: 409, code: 'options_unsendable',
+      message: `This quote's options cannot be resolved as sent: ${msg.slice('OPTIONS_UNSENDABLE:'.length)}. Re-send the quote, then accept it.` };
+  }
+  // A selection against a quote carrying none: the screen is older than the quote. Never silently
+  // dropped — accepting while ignoring what somebody picked is the one outcome with no honest
+  // reading, because the card would then be agreed at figures nobody chose.
+  if (msg === 'SELECTION_WITHOUT_OPTIONS') {
+    return { status: 409, code: 'quote_changed',
+      message: 'This quote no longer offers those choices — reload the job card and accept it again.' };
+  }
+  return null;
+}
+
 /** The live offer, exactly as selected above. */
 type LiveVersion = {
   id: string; version: number;

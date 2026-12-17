@@ -22,7 +22,7 @@ import { getCurrentOwnerId } from '@/lib/vehicle-identity';
 import { withI18n } from '@/lib/gssp-i18n';
 import { EstimateLine, CatalogueLite, FixedServiceLite, TierLite, DraftOption, DraftGroup, CatalogueSetLite } from '@/components/jobcard/EstimateBuilder';
 import { PromoLite } from '@/lib/promo';
-import JobCardWorkspace, { CardBooking } from '@/components/jobcard/JobCardWorkspace';
+import JobCardWorkspace, { CardBooking, LiveOption, LiveOptionGroup } from '@/components/jobcard/JobCardWorkspace';
 import { type DueItemView } from '@/components/jobcard/DueItems';
 import { type IntakeItemView } from '@/components/jobcard/IntakeChecklist';
 import { AuditEvent } from '@/components/jobcard/JobCardAudit';
@@ -103,6 +103,11 @@ type PageProps = {
   lines: EstimateLine[];
   options: DraftOption[];
   optionGroups: DraftGroup[];
+  /** The live SENT quote's options — what the acceptance picker answers. Distinct from the two
+   *  above, which are the estimate builder's DRAFTS. */
+  liveOptions: LiveOption[];
+  liveOptionGroups: LiveOptionGroup[];
+  liveOptionsUngrouped: boolean;
   catalogueSets: CatalogueSetLite[];
   catalogue: CatalogueLite[];
   fixedServices: FixedServiceLite[];
@@ -218,6 +223,9 @@ export default function JobCardDetailPage(props: PageProps) {
         lines={props.lines}
         options={props.options}
         optionGroups={props.optionGroups}
+        liveOptions={props.liveOptions}
+        liveOptionGroups={props.liveOptionGroups}
+        liveOptionsUngrouped={props.liveOptionsUngrouped}
         catalogueSets={props.catalogueSets}
         catalogue={props.catalogue}
         fixedServices={props.fixedServices}

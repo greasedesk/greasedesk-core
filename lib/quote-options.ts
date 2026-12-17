@@ -212,6 +212,31 @@ export type Selection = { byGroup: Readonly<Record<string, readonly string[]>> }
 
 export const emptySelection = (): Selection => ({ byGroup: {} });
 
+/**
+ * READ A SELECTION OFF THE WIRE. Shape-only: ids stay strings and a group's value stays a list of
+ * strings. What those ids MEAN is resolveSelection's question, and it refuses rather than narrowing.
+ *
+ * LIVED IN pages/api/quote-respond UNTIL 2026-12-17, where it was private to the customer's door.
+ * The three STAFF doors then had no way to read a selection, which is half of why they could not
+ * accept an options quote at all. Moved here unchanged — a second spelling of "what the client
+ * sent" is exactly the drift that lets one door agree to something another would have refused.
+ */
+export function normaliseSelection(v: unknown): Selection | null {
+  if (!v || typeof v !== 'object') return null;
+  // ONE SHAPE FOR BOTH GROUP SHAPES: groupId -> the ids chosen in it. An absent or empty list is a
+  // DECLINE, which is a valid answer to every group, so nothing here invents a default. Anything
+  // that is not a string is dropped rather than coerced — a selection is the agreement, and a
+  // coerced id would be an agreement to something nobody picked.
+  const o = v as { byGroup?: unknown };
+  const byGroup: Record<string, string[]> = {};
+  if (o.byGroup && typeof o.byGroup === 'object') {
+    for (const [k, val] of Object.entries(o.byGroup as Record<string, unknown>)) {
+      byGroup[k] = Array.isArray(val) ? val.filter((x): x is string => typeof x === 'string') : [];
+    }
+  }
+  return { byGroup };
+}
+
 export type Resolution = {
   chosen: OptionLite[];
   /** Positive magnitudes, for the caller to store as negative lines (lib/promo's convention). */

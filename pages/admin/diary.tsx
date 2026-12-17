@@ -1566,6 +1566,7 @@ export default function DiaryPage(props: PageProps) {
                     clock={pane.data.clock}
                     canManage={pane.data.canEdit} canOperate={pane.data.canOperate} canEditPricing={pane.data.canEditPricing}
                     quoteFrozen={pane.data.quoteFrozen}
+                    liveOptions={pane.data.liveOptions} liveOptionGroups={pane.data.liveOptionGroups} liveOptionsUngrouped={pane.data.liveOptionsUngrouped}
                     quoteSupersededNoLink={pane.data.quoteSupersededNoLink}
                     quoteSendBlockedReason={pane.data.quoteSendBlockedReason}
         acceptanceNote={pane.data.acceptanceNote}

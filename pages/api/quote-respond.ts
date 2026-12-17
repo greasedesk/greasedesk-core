@@ -20,25 +20,7 @@ import { resolveOpsEmail, OPS_EMAIL_SELECT } from '@/lib/ops-email';
 import { formatMoney } from '@/lib/format-money';
 import { writeAudit } from '@/lib/audit';
 import { acceptQuote, refuseQuoteAnswer } from '@/lib/quote-acceptance';
-import type { Selection } from '@/lib/quote-options';
-
-/** Shape-only: ids stay strings and a group's value stays string-or-null. What those ids MEAN is
- *  lib/quote-acceptance's question, and it refuses rather than narrowing. */
-function normaliseSelection(v: unknown): Selection | null {
-  if (!v || typeof v !== 'object') return null;
-  // ONE SHAPE FOR BOTH GROUP SHAPES: groupId -> the ids chosen in it. An absent or empty list is a
-  // DECLINE, which is a valid answer to every group, so nothing here invents a default. Anything
-  // that is not a string is dropped rather than coerced — a selection is the agreement, and a
-  // coerced id would be an agreement to something nobody picked.
-  const o = v as { byGroup?: unknown };
-  const byGroup: Record<string, string[]> = {};
-  if (o.byGroup && typeof o.byGroup === 'object') {
-    for (const [k, val] of Object.entries(o.byGroup as Record<string, unknown>)) {
-      byGroup[k] = Array.isArray(val) ? val.filter((x): x is string => typeof x === 'string') : [];
-    }
-  }
-  return { byGroup };
-}
+import { normaliseSelection } from '@/lib/quote-options';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'POST') {

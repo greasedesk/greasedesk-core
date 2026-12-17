@@ -23,7 +23,8 @@ import { canManageSite } from '@/lib/admin-guard';
 import { findTransition, JobStatus } from '@/lib/jobcard-status';
 import { placeJobCard } from '@/lib/diary-booking';
 import { writeAudit } from '@/lib/audit';
-import { acceptQuote } from '@/lib/quote-acceptance';
+import { acceptQuote, staffAcceptRefusal } from '@/lib/quote-acceptance';
+import { normaliseSelection } from '@/lib/quote-options';
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'POST') {
@@ -34,8 +35,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   const user = session?.user as any;
   if (!user?.id || !user?.group_id) return res.status(401).json({ message: 'Not authenticated.' });
 
-  const { jobCardId, resourceId, startAt, endAt, workingMinutes: wmIn } = (req.body || {}) as {
-    jobCardId?: string; resourceId?: string; startAt?: string; endAt?: string; workingMinutes?: number;
+  const { jobCardId, resourceId, startAt, endAt, workingMinutes: wmIn, selection } = (req.body || {}) as {
+    jobCardId?: string; resourceId?: string; startAt?: string; endAt?: string; workingMinutes?: number; selection?: unknown;
   };
   if (!jobCardId || !resourceId || !startAt) {
     return res.status(400).json({ message: 'Pick a lift, a start and a duration to accept & book.' });
@@ -84,6 +85,12 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         actorUserId: user.id as string,
         attested: null, // a manager booking the work is not the customer clicking a link
         at: new Date(),
+        // WHICH OPTIONS THE CUSTOMER AGREED TO. Passed straight through, unvalidated here, exactly
+        // as the customer's door does it: lib/quote-acceptance resolves it against the options the
+        // version actually carries and refuses anything that does not fit. Checking it here as well
+        // would be a second opinion about what was agreed. NULL when the body carried none, which
+        // is correct for the common case — a quote with no options needs no answer.
+        selection: normaliseSelection(selection),
       });
       // 3) the BOOKING is a separate fact from the acceptance and keeps its own row — the diary
       //    placement is what this endpoint uniquely did, and it must stay legible in the history.
@@ -104,8 +111,22 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     if (msg === 'EMPTY_FOOTPRINT') return res.status(400).json({ message: 'Pick a valid duration.' });
     if (msg === 'CROSS_SITE' || msg === 'RESOURCE_NOT_FOUND') return res.status(400).json({ message: 'That lift is not available for this job’s location.' });
     if (msg === 'CARD_NOT_FOUND') return res.status(404).json({ message: 'Job card not found.' });
+    /**
+     * THE ACCEPTANCE REFUSALS, in the words the three staff doors share. This endpoint reported
+     * every one of them as a 500 "Could not accept and book the job." from 2026-10-12 until
+     * 2026-12-17: a quote carrying options cannot be accepted without a selection, and the
+     * sentence named neither the cause nor the cure. See lib/quote-acceptance.
+     */
+    const refusal = staffAcceptRefusal(e);
+    if (refusal) return res.status(refusal.status).json({ code: refusal.code, message: refusal.message });
     console.error('Accept-and-book error:', e);
-    return res.status(500).json({ message: 'Could not accept and book the job.' });
+    /**
+     * THE CATCH-ALL NAMES THE CODE. The generic sentence is what hid this bug for nine weeks — it
+     * reads as "the server broke" for something the server refused on purpose, so nobody looked at
+     * the refusal. A code in brackets is ugly and it is the difference between a support call and
+     * a search.
+     */
+    return res.status(500).json({ message: `Could not accept and book the job${msg ? ` (${msg})` : ''}.` });
   }
   return res.status(200).json({ message: 'Accepted and booked.', status: 'accepted' });
 }

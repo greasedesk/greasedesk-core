@@ -175,6 +175,14 @@ export async function buildJobCardPageProps(userId: string, groupId: string, car
     select: { id: true, version: true, status: true, gross_pennies: true, responded_by_user: true, responded_ip: true },
   }).catch(() => [])) as Array<{ id: string; version: number; status: string; gross_pennies: number; responded_by_user: string | null; responded_ip: string | null }>;
   const quoteHasAcceptedVersion = allVersions.some((v) => v.status === 'accepted');
+  /**
+   * ── THE LIVE OFFER'S ID, for the options the staff may have to choose among ────────────────────
+   * The HIGHEST `sent` version, which is the one lib/quote-acceptance will answer. Taken from the
+   * series already in hand rather than a fourth query for a row we are holding.
+   */
+  const liveSentVersionId = allVersions
+    .filter((v) => v.status === 'sent')
+    .sort((a, b) => b.version - a.version)[0]?.id ?? null;
   // ONE RULE, shared with the diary and the quotes list — never re-derived here.
   const priceUnconfirmed = quotePriceUnconfirmed(allVersions);
 
@@ -182,7 +190,7 @@ export async function buildJobCardPageProps(userId: string, groupId: string, car
   // CAR-FIRST — resolve the CURRENT owner via the ownership edge (falls back to the card's own
   // customer link only if a card somehow predates its vehicle's edge — the backfill covered all
   // live vehicles).
-  const [site, resources, { edgeOwnerId, ownerRow, ownerNoShows, ownerPrefSources }, intakeFacts, skipRows, oilRow, lastTyreType, lastBattery, observationCounts, tyreCondition, batteryCondition, lastReport, dueItems, labourRateRow, tyresOnThisCard] = await Promise.all([
+  const [site, resources, { edgeOwnerId, ownerRow, ownerNoShows, ownerPrefSources }, intakeFacts, skipRows, oilRow, lastTyreType, lastBattery, observationCounts, tyreCondition, batteryCondition, lastReport, dueItems, labourRateRow, tyresOnThisCard, liveOptionRows, liveGroupRows] = await Promise.all([
     prisma.site.findUnique({ where: { id: row.site_id }, select: { currency_code: true, locale: true, open_hour: true, close_hour: true, booking_slot_minutes: true, open_days: true, breaks: true } }) as Promise<{ currency_code: string; locale: string; open_hour: number; close_hour: number; booking_slot_minutes: number; open_days: number[]; breaks: unknown } | null>,
     prisma.resource.findMany({
       where: { site_id: row.site_id, is_active: true },
@@ -295,6 +303,34 @@ export async function buildJobCardPageProps(userId: string, groupId: string, car
       where: { group_id: groupId, job_card_id: cardId },
       select: { corner: true, type: true, depth_outer_tenths: true, depth_centre_tenths: true, depth_inner_tenths: true },
     }) as Promise<Array<{ corner: string; type: string; depth_outer_tenths: number; depth_centre_tenths: number; depth_inner_tenths: number }>>,
+    /**
+     * ── THE OPTIONS ON THE LIVE SENT QUOTE ────────────────────────────────────────────────────────
+     * Not the drafts above: those are what the estimate BUILDER edits. These are what was SENT, and
+     * they are what an acceptance has to answer. Staff had no way to answer them until 2026-12-17.
+     *
+     * KEYED ON quote_version_id, exactly as lib/quote-acceptance keys its own read — NOT walked
+     * through the groups relation. `QuoteOption.group_id` is nullable (options written before the
+     * groups existed), so a groups-first read would quietly omit them, and the screen would show no
+     * question while the server still demanded an answer. The two sides must count the same rows or
+     * the picker is a different opinion about whether this quote asks anything.
+     */
+    liveSentVersionId
+      ? prisma.quoteOption.findMany({
+        where: { quote_version_id: liveSentVersionId },
+        orderBy: { position: 'asc' },
+        select: { id: true, group_id: true, is_base: true, title: true, position: true,
+          net_pennies: true, vat_pennies: true, gross_pennies: true,
+          incentive_kind: true, incentive_label: true, incentive_percent_bp: true,
+          incentive_ex_pennies: true, incentive_vatable: true, incentive_gross_off_pennies: true },
+      })
+      : Promise.resolve([]),
+    liveSentVersionId
+      ? prisma.quoteOptionGroup.findMany({
+        where: { quote_version_id: liveSentVersionId },
+        orderBy: { position: 'asc' },
+        select: { id: true, shape: true, title: true, position: true },
+      })
+      : Promise.resolve([]),
   ]);
   const canEdit = canManageSite(vis, row.site_id);
   const canOperate = canAccessSite(vis, row.site_id);
@@ -527,6 +563,42 @@ export async function buildJobCardPageProps(userId: string, groupId: string, car
   const optionGroups = ((row as any).quote_option_group_drafts ?? []).map((g: any) => ({
     id: g.id, shape: g.shape === 'pick_one' ? 'pick_one' : 'base_plus_extras', title: g.title,
   }));
+
+  /**
+   * ── WHAT THE STAFF PICKER IS GIVEN ────────────────────────────────────────────────────────────
+   * The SENT options, shaped for the screen. Prices ride along because the person on the phone is
+   * reading the customer the same figures the customer is reading, and a picker that showed only
+   * titles would make them look it up on a second screen. These are the version's own FROZEN
+   * pennies — never recomputed here (lib/quote-options does display arithmetic on them).
+   *
+   * No cost field of any kind: this shape goes to every consumer of the builder, the PWA included.
+   */
+  const liveOptions = (liveOptionRows as any[]).map((o) => ({
+    id: o.id,
+    groupId: o.group_id ?? '',
+    isBase: !!o.is_base,
+    title: o.title,
+    netPennies: o.net_pennies,
+    vatPennies: o.vat_pennies,
+    grossPennies: o.gross_pennies,
+    incentiveLabel: o.incentive_label ?? null,
+  }));
+  const liveOptionGroups = (liveGroupRows as any[]).map((g) => ({
+    id: g.id,
+    // NARROWED, not widened to string: the picker renders radios for pick_one and checkboxes for
+    // the other, so the two shapes are a decision the type should carry rather than a string the
+    // component re-checks. A shape the column holds but this does not know becomes base_plus_extras,
+    // which offers a choice rather than forcing one — the safe side of an unknown.
+    shape: (g.shape === 'pick_one' ? 'pick_one' : 'base_plus_extras') as 'pick_one' | 'base_plus_extras',
+    title: g.title,
+  }));
+  /**
+   * AN OPTION WITH NO GROUP CANNOT BE PICKED, and pretending otherwise is the failure mode this
+   * flag exists to make visible. acceptQuote counts ALL the version's options, so such a quote
+   * still demands a selection the screen cannot fully express; the endpoints refuse it as
+   * OPTIONS_UNSENDABLE and say to re-send. The panel says so rather than offering a partial choice.
+   */
+  const liveOptionsUngrouped = liveOptions.some((o) => !o.groupId);
 
   const flags = [
     row.flag_urgent && 'urgent', row.flag_sales_car && 'sales', row.flag_customer_car && 'customer',
@@ -777,6 +849,7 @@ export async function buildJobCardPageProps(userId: string, groupId: string, car
     clock,
     garageNotes: row.garage_notes ?? '',
     lines, options, optionGroups, catalogue, fixedServices, tiers, promos, catalogueSets,
+    liveOptions, liveOptionGroups, liveOptionsUngrouped,
     priceVisible, costVisible, // the UI renders to these; the DATA above is already shaped to them
     labourRate: priceVisible && labourRateRow?.default_labour_rate != null ? Number(labourRateRow.default_labour_rate) : null,
     hasEstimate: (row.items as any[]).length > 0,

@@ -142,6 +142,10 @@ type Props = {
   costsInherited?: boolean;
   garageNotes: string;
   currency: string; locale: string; vatRate: number; vatRegistered: boolean;
+  /** The live SENT quote's options, for the acceptance picker. REQUIRED, not optional: this
+   *  component has two homes (the routed card page and the diary pane) and an optional prop is how
+   *  one of them silently keeps the old behaviour. tsc now refuses to let either forget. */
+  liveOptions: LiveOption[]; liveOptionGroups: LiveOptionGroup[]; liveOptionsUngrouped: boolean;
   lines: EstimateLine[]; options: DraftOption[]; optionGroups: DraftGroup[]; catalogueSets: CatalogueSetLite[]; catalogue: CatalogueLite[]; fixedServices: FixedServiceLite[]; tiers: TierLite[]; promos: PromoLite[]; hasEstimate: boolean;
   labourRate?: number | null;
   resources: Resource[]; booking: CardBooking;
@@ -157,6 +161,14 @@ const inputCls = 'w-full p-2 bg-surface border border-line rounded-lg text-ink t
 const datePart = (iso: string) => iso.slice(0, 10);
 const timePart = (iso: string) => iso.slice(11, 16);
 const buildISO = (d: string, t: string) => `${d}T${t}:00.000Z`;
+
+/** The options on the LIVE SENT quote — what an acceptance has to answer. NOT the estimate
+ *  builder's drafts (DraftOption), which are what is being WRITTEN rather than what went out. */
+export type LiveOption = {
+  id: string; groupId: string; isBase: boolean; title: string;
+  netPennies: number; vatPennies: number; grossPennies: number; incentiveLabel: string | null;
+};
+export type LiveOptionGroup = { id: string; shape: 'pick_one' | 'base_plus_extras'; title: string };
 
 export default function JobCardWorkspace(p: Props) {
   const { t } = useTranslation('jobcard');
@@ -364,8 +376,20 @@ export default function JobCardWorkspace(p: Props) {
     return run(`skip:${stage}`, postJSON('/api/jobcard-stage', { jobCardId: p.jobCardId, stage, done: skipTo, skip: true, reason: reason || undefined }),
       { skipped, ...(status ? { status } : {}), tabsState: clientTabs({ skipped, ...(status ? { status } : {}) }) });
   };
+  /**
+   * ── WHICH OPTIONS THE CUSTOMER AGREED TO, held HERE and nowhere else ──────────────────────────
+   * Three doors accept a quote — the booking form, the by-phone button, and a plain status move to
+   * `accepted` — and all three must send the same answer. Two copies of this state is how two of
+   * them would come to disagree, so it lives in the one component that is a parent of all three.
+   */
+  const [optionSelection, setOptionSelection] = useState<Record<string, string[]>>({});
+  /** Shaped for the wire exactly as lib/quote-options reads it. Sent only when the live quote
+   *  actually carries options — an empty byGroup against a plain quote is a stale-page signal the
+   *  server refuses, and it would be a lie here. */
+  const selectionBody = () => (p.liveOptions.length ? { selection: { byGroup: optionSelection } } : {});
+
   const setStatus = (to: JobStatus, note?: string) =>
-    run(`status:${to}`, postJSON('/api/jobcard-status', { jobCardId: p.jobCardId, to, ...(note?.trim() ? { note: note.trim() } : {}) }),
+    run(`status:${to}`, postJSON('/api/jobcard-status', { jobCardId: p.jobCardId, to, ...(note?.trim() ? { note: note.trim() } : {}), ...(to === 'accepted' ? selectionBody() : {}) }),
       { status: to, tabsState: clientTabs({ status: to }) });
   const setComeback = (v: boolean) =>
     run(`comeback:${v}`, () => fetch('/api/jobcard-comeback', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobCardId: p.jobCardId, isComeback: v }) }),
@@ -1006,6 +1030,8 @@ export default function JobCardWorkspace(p: Props) {
             canReopenNoShow={p.canManage && noShow}
             resources={p.resources} booking={eff.booking} siteHours={p.siteHours} siteId={p.siteId} locale={p.locale} currency={p.currency} jobCardId={p.jobCardId} busy={busy} setBusy={setBusy} setErr={setErr}
             onDone={refreshCard} navigate={(url) => router.push(url)} t={t} setStatus={setStatus} commitEstimate={commitEstimate}
+            liveOptions={p.liveOptions} liveOptionGroups={p.liveOptionGroups} liveOptionsUngrouped={p.liveOptionsUngrouped}
+            optionSelection={optionSelection} setOptionSelection={setOptionSelection}
             quoteSupersededNoLink={p.quoteSupersededNoLink}
             quoteSendBlockedReason={p.quoteSendBlockedReason}
             acceptanceNote={p.acceptanceNote}
@@ -1170,6 +1196,9 @@ function QuoteActions(props: {
   resources: Resource[]; booking: CardBooking; siteHours: { openHour: number; closeHour: number; slotMinutes: number; openDays: number[]; breaks: Break[] }; siteId: string; locale: string; jobCardId: string;
   busy: string | null; setBusy: (s: string | null) => void; setErr: (s: string | null) => void; onDone: () => void; navigate: (url: string) => void;
   t: (k: string, o?: any) => string; setStatus: (to: JobStatus, note?: string) => void; commitEstimate: () => Promise<{ ok: boolean; message?: string }>;
+  /** The live sent quote's options and the ONE selection the parent holds for all three doors. */
+  liveOptions: LiveOption[]; liveOptionGroups: LiveOptionGroup[]; liveOptionsUngrouped: boolean;
+  optionSelection: Record<string, string[]>; setOptionSelection: (s: Record<string, string[]>) => void;
   quoteSupersededNoLink: boolean;
   quoteSendBlockedReason: string | null;
   acceptanceNote: string | null;
@@ -1251,7 +1280,10 @@ function QuoteActions(props: {
       const url = kind === 'accept' ? '/api/jobcard-accept' : '/api/diary';
       const method = kind === 'accept' ? 'POST' : 'PATCH';
       try {
-        const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobCardId, resourceId: liftId, startAt: buildISO(startDate, startTime), workingMinutes }) });
+        // THE SELECTION RIDES WITH THE ACCEPTANCE, and only on the accept door: /api/diary is a
+        // booking move and has no quote to answer. Sent only when the live quote carries options.
+        const selectionPart = kind === 'accept' && props.liveOptions.length ? { selection: { byGroup: props.optionSelection } } : {};
+        const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobCardId, resourceId: liftId, startAt: buildISO(startDate, startTime), workingMinutes, ...selectionPart }) });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) { secondOk = false; secondMsg = d?.code === 'CLASH' ? t('booking.couldntBook', { lift: liftName() }) : (d?.message || t('action.error')); }
       } catch { secondOk = false; secondMsg = t('action.error'); }
@@ -1513,7 +1545,22 @@ function QuoteActions(props: {
         </div>
       )}
 
-      {!isAcceptedOnwards && <AcceptVerbal jobCardId={jobCardId} disabled={busy !== null} />}
+      {/* THE CHOICE COMES BEFORE THE BUTTONS THAT NEED IT. Rendered above the by-phone control and
+          within the same panel as the booking form, so whichever door is used the answer is already
+          on screen — the two staff doors read ONE selection, held by the parent component. */}
+      {!isAcceptedOnwards && (
+        <OptionChoice
+          groups={props.liveOptionGroups} options={props.liveOptions} ungrouped={props.liveOptionsUngrouped}
+          selection={props.optionSelection} setSelection={props.setOptionSelection}
+          disabled={busy !== null} currency={props.currency} locale={props.locale}
+        />
+      )}
+      {!isAcceptedOnwards && (
+        <AcceptVerbal
+          jobCardId={jobCardId} disabled={busy !== null}
+          selection={props.liveOptions.length ? props.optionSelection : null}
+        />
+      )}
     </div>
   );
 }
@@ -1609,7 +1656,103 @@ function AgreedVersionFixPanel({ jobCardId, fix, disabled, currency, locale, onD
   );
 }
 
-function AcceptVerbal({ jobCardId, disabled }: { jobCardId: string; disabled: boolean }) {
+/**
+ * ── THE CHOICE THE QUOTE ASKED, PUT IN FRONT OF THE PERSON TAKING THE CALL ──────────────────────
+ * A quote with options cannot be accepted without saying which — lib/quote-acceptance has refused
+ * otherwise since 2026-10-12, and rightly: "yes" to three service levels is not an answer, and
+ * defaulting one would bill somebody for bronze when they wanted none.
+ *
+ * Until 2026-12-17 the only screen that could answer it was the CUSTOMER's own link. Staff could
+ * build an options quote, send it, and then be unable to accept it over the phone — both buttons
+ * failed with "Could not accept and book the job."
+ *
+ * ── WHY IT SHOWS PRICES AND NO TOTAL ───────────────────────────────────────────────────────────
+ * Prices, because the person on the phone is reading the customer the figures the customer is
+ * looking at, and a list of bare titles sends them to a second screen mid-sentence.
+ * No grand total, because there isn't one until the choice is made — a total shown beside an open
+ * question is a number for a quote nobody has agreed to yet. The resolved figures are minted by
+ * the acceptance itself, which is the only moment they are true.
+ */
+function OptionChoice({ groups, options, ungrouped, selection, setSelection, disabled, currency, locale }: {
+  groups: LiveOptionGroup[]; options: LiveOption[]; ungrouped: boolean;
+  selection: Record<string, string[]>; setSelection: (s: Record<string, string[]>) => void;
+  disabled: boolean; currency: string; locale: string;
+}) {
+  if (!options.length) return null;
+  const fmt = (pennies: number) => formatMoney(pennies, { currency, locale });
+  const chosen = (gid: string) => selection[gid] ?? [];
+  const pickOne = (gid: string, id: string | null) => setSelection({ ...selection, [gid]: id ? [id] : [] });
+  const toggle = (gid: string, id: string) => {
+    const now = chosen(gid);
+    setSelection({ ...selection, [gid]: now.includes(id) ? now.filter((x) => x !== id) : [...now, id] });
+  };
+
+  return (
+    <div className="mt-4 pt-4 border-t border-line" data-testid="option-choice-panel">
+      <p className="text-sm font-semibold text-ink">What did the customer choose?</p>
+      <p className="text-xs text-muted mt-0.5">
+        This quote offers choices, so the acceptance has to record which. Leaving a group unticked
+        records that they declined it.
+      </p>
+
+      {/* AN OPTION WITH NO GROUP CANNOT BE OFFERED HERE, and the panel says so instead of showing a
+          choice that is missing one of its parts. The server refuses this quote too. */}
+      {ungrouped && (
+        <p className="mt-2 text-sm text-danger" data-testid="option-choice-ungrouped">
+          Some options on this quote were sent without a group and cannot be chosen here. Re-send the
+          quote, then accept it.
+        </p>
+      )}
+
+      {groups.map((g) => {
+        const members = options.filter((o) => o.groupId === g.id);
+        if (!members.length) return null;
+        const isPickOne = g.shape === 'pick_one';
+        return (
+          <div key={g.id} className="mt-3" data-testid="option-choice-group" data-shape={g.shape}>
+            <p className="text-sm font-medium text-ink">{g.title}</p>
+            <div className="mt-1 space-y-1">
+              {members.map((o) => (
+                <label key={o.id} className="flex items-start gap-2 text-sm text-ink cursor-pointer">
+                  <input
+                    type={isPickOne ? 'radio' : 'checkbox'}
+                    name={isPickOne ? `option-group-${g.id}` : undefined}
+                    data-testid="option-choice"
+                    data-option-id={o.id}
+                    disabled={disabled}
+                    checked={chosen(g.id).includes(o.id)}
+                    onChange={() => (isPickOne ? pickOne(g.id, o.id) : toggle(g.id, o.id))}
+                    className="mt-1"
+                  />
+                  <span>
+                    {o.title}
+                    {o.isBase && <span className="text-xs text-muted"> (the main work)</span>}
+                    <span className="text-muted"> — {fmt(o.grossPennies)}</span>
+                    {o.incentiveLabel && <span className="text-xs text-ok"> · {o.incentiveLabel}</span>}
+                  </span>
+                </label>
+              ))}
+              {/* A DECLINE IS A VALID ANSWER to a choice-of-one, and without this control it cannot
+                  be given: a radio group with no empty member can be set but never cleared. */}
+              {isPickOne && (
+                <label className="flex items-start gap-2 text-sm text-muted cursor-pointer">
+                  <input
+                    type="radio" name={`option-group-${g.id}`} data-testid="option-choice-none"
+                    disabled={disabled} checked={chosen(g.id).length === 0}
+                    onChange={() => pickOne(g.id, null)} className="mt-1"
+                  />
+                  <span>None of these</span>
+                </label>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function AcceptVerbal({ jobCardId, disabled, selection }: { jobCardId: string; disabled: boolean; selection: Record<string, string[]> | null }) {
   const [busy, setBusy] = React.useState(false);
   const [msg, setMsg] = React.useState<string | null>(null);
   const [err, setErr] = React.useState<string | null>(null);
@@ -1620,7 +1763,7 @@ function AcceptVerbal({ jobCardId, disabled }: { jobCardId: string; disabled: bo
     try {
       const r = await fetch('/api/quote-accept-verbal', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jobCardId }),
+        body: JSON.stringify({ jobCardId, ...(selection ? { selection: { byGroup: selection } } : {}) }),
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) { setErr(d?.message || 'Could not record the acceptance.'); return; }
