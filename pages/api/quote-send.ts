@@ -178,7 +178,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     if (String(e?.message ?? '').startsWith('OPTIONS_UNSENDABLE:')) {
       return res.status(409).json({
         code: 'options_unsendable',
-        message: `This quote can't be sent yet: ${String(e.message).slice('OPTIONS_UNSENDABLE:'.length)}.`,
+        message: `This quote can't be sent yet: ${String(e.message).slice('OPTIONS_UNSENDABLE:'.length)}`,
       });
     }
     throw e;

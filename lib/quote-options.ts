@@ -126,64 +126,103 @@ export const grossAgreesWithRule = (versionGrossPennies: number, main: MainLite)
  * owner mid-edit and "invalid options" would send them hunting.
  * ──────────────────────────────────────────────────────────────────────────────────────────────── */
 
-export function optionsRefusal(
+export type OptionsRefusal = { reason: string; remedy: string };
+
+/**
+ * The fault AND the way out of it. A refusal that only names the fault leaves staff to guess, and
+ * at a one-alternative choice the guess is "the system is broken", not "add the other alternative
+ * or drop the group" — which is the actual fix, and takes ten seconds. Split the way
+ * printedDueLabelParts is split: this carries both; optionsRefusal below returns the reason alone,
+ * for the callers that only print it.
+ */
+export function optionsRefusalParts(
   groups: readonly GroupLite[], options: readonly OptionLite[],
-): string | null {
+): OptionsRefusal | null {
+  const no = (reason: string, remedy: string): OptionsRefusal => ({ reason, remedy });
   const byGroup = new Map<string, OptionLite[]>();
   for (const g of groups) byGroup.set(g.id, []);
   for (const o of options) {
-    if (!o.title?.trim()) return 'an option with no title cannot be chosen on a printed page';
+    if (!o.title?.trim()) return no('an option with no title cannot be chosen on a printed page',
+      'Give every option a name, or remove the one without.');
     const bucket = byGroup.get(o.groupId);
     // An option whose group is not on the document can never be rendered OR chosen, so it is a
     // silent omission rather than a visible fault — which is the kind that ships.
-    if (!bucket) return `“${o.title}” belongs to a group that is not on this quote`;
+    if (!bucket) return no(`“${o.title}” belongs to a group that is not on this quote`,
+      'Rebuild the choice it belongs to, or remove the option.');
     bucket.push(o);
-    if (o.grossPennies < 0) return `“${o.title}” has a negative price; a reduction is a discount, not an option`;
+    if (o.grossPennies < 0) return no(`“${o.title}” has a negative price; a reduction is a discount, not an option`,
+      'Price it at zero or more, and put the reduction on the quote as a discount line.');
     const inc = o.incentive;
     if (inc) {
-      if (!inc.label?.trim()) return `the incentive on “${o.title}” has no wording, and an unexplained discount on a quote is a question, not an offer`;
+      if (!inc.label?.trim()) return no(`the incentive on “${o.title}” has no wording, and an unexplained discount on a quote is a question, not an offer`,
+        'Add the wording the customer should see, or remove the discount.');
       if (inc.kind === 'percent_off') {
-        if (!(inc.percentBp > 0)) return `the incentive on “${o.title}” is a percentage of nothing`;
-        if (inc.percentBp >= 10000) return `the incentive on “${o.title}” takes 100% or more off, which is “included”, not a discount`;
+        if (!(inc.percentBp > 0)) return no(`the incentive on “${o.title}” is a percentage of nothing`,
+          'Set a percentage above zero, or remove the discount.');
+        if (inc.percentBp >= 10000) return no(`the incentive on “${o.title}” takes 100% or more off, which is “included”, not a discount`,
+          'Set a percentage below 100, or price the work as included instead.');
       }
       if (movesMoney(inc)) {
         // A percentage that ROUNDS AWAY is the percent-specific trap: 1% of £2 is nothing, and
         // printing "1% off" beside a price that did not move is a promise the bill contradicts.
         if (!(inc.exPennies > 0)) {
           return inc.kind === 'percent_off'
-            ? `the incentive on “${o.title}” rounds away to nothing at these prices, so the page would promise a saving the bill does not show`
-            : `the incentive on “${o.title}” takes nothing off, so printing it would promise a saving of nothing`;
+            ? no(`the incentive on “${o.title}” rounds away to nothing at these prices, so the page would promise a saving the bill does not show`,
+              'Use a fixed amount instead, or remove the discount.')
+            : no(`the incentive on “${o.title}” takes nothing off, so printing it would promise a saving of nothing`,
+              'Set an amount above zero, or remove the discount.');
         }
-        if (inc.grossOffPennies < inc.exPennies) return `the incentive on “${o.title}” takes more off the net than off the total, which no VAT treatment does`;
+        if (inc.grossOffPennies < inc.exPennies) return no(`the incentive on “${o.title}” takes more off the net than off the total, which no VAT treatment does`,
+          'Re-enter the discount so the saving off the total is at least the saving off the net.');
         if (!inc.vatable && inc.grossOffPennies !== inc.exPennies) {
-          return `the incentive on “${o.title}” carries no VAT, so the saving off the total must equal the saving off the net`;
+          return no(`the incentive on “${o.title}” carries no VAT, so the saving off the total must equal the saving off the net`,
+            'Make the two savings equal, or mark the discount as carrying VAT.');
         }
-        if (inc.grossOffPennies > o.grossPennies) return `the incentive on “${o.title}” takes more off than the option costs`;
+        if (inc.grossOffPennies > o.grossPennies) return no(`the incentive on “${o.title}” takes more off than the option costs`,
+          'Lower the discount, or raise the option’s price.');
       }
     }
   }
 
   for (const g of groups) {
     const members = byGroup.get(g.id) ?? [];
-    if (!isGroupShape(g.shape)) return `“${g.title}” has no shape, so nothing knows whether its options are alternatives or add-ons`;
-    if (!g.title?.trim()) return 'a group with no title gives the customer nothing to decide about';
+    if (!isGroupShape(g.shape)) return no(`“${g.title}” has no shape, so nothing knows whether its options are alternatives or add-ons`,
+      'Set it to a choice between alternatives, or to a base job with extras.');
+    if (!g.title?.trim()) return no('a group with no title gives the customer nothing to decide about',
+      'Give the group a name, or remove it.');
     const bases = members.filter((m) => m.isBase);
     if (g.shape === 'pick_one') {
       // Two is the minimum that makes a CHOICE. One alternative is an add-on wearing the wrong shape.
-      if (members.length < 2) return `“${g.title}” offers ${members.length === 1 ? `only “${members[0].title}”` : 'nothing'}; a choice needs at least two alternatives`;
-      if (bases.length) return `“${bases[0].title}” is marked as a base inside “${g.title}”, which is a set of alternatives — nothing sits underneath them`;
+      if (members.length < 2) {
+        return no(`“${g.title}” offers ${members.length === 1 ? `only “${members[0].title}”` : 'nothing'}; a choice needs at least two alternatives`,
+          members.length === 1
+            ? 'Add another alternative, or remove the group and offer the work as a single option.'
+            : 'Add at least two alternatives, or remove the group.');
+      }
+      if (bases.length) return no(`“${bases[0].title}” is marked as a base inside “${g.title}”, which is a set of alternatives — nothing sits underneath them`,
+        'Clear the base marking, or move that option into a base-with-extras group.');
     } else {
-      if (bases.length > 1) return `“${g.title}” has ${bases.length} base jobs; the extras cannot hang off more than one`;
+      if (bases.length > 1) return no(`“${g.title}” has ${bases.length} base jobs; the extras cannot hang off more than one`,
+        'Keep one base job and make the others extras.');
       // With a base, the extras are what the base is FOR. Without extras it is just an option.
       const extras = members.filter((m) => !m.isBase);
-      if (!extras.length) return `“${g.title}” has no extras to add, so it is an option rather than a group`;
+      if (!extras.length) return no(`“${g.title}” has no extras to add, so it is an option rather than a group`,
+        'Add an extra, or remove the group and offer the base as a single option.');
     }
   }
 
   const titles = options.map((o) => o.title.trim().toLowerCase());
   const dupe = titles.find((t, i) => titles.indexOf(t) !== i);
-  if (dupe) return `two options are both called “${options.find((o) => o.title.trim().toLowerCase() === dupe)!.title}”, so a customer cannot say which they meant`;
+  if (dupe) return no(`two options are both called “${options.find((o) => o.title.trim().toLowerCase() === dupe)!.title}”, so a customer cannot say which they meant`,
+    'Rename one of them so the customer can tell them apart.');
   return null;
+}
+
+/** The reason alone. Delegates — the rules live in optionsRefusalParts and are not restated here. */
+export function optionsRefusal(
+  groups: readonly GroupLite[], options: readonly OptionLite[],
+): string | null {
+  return optionsRefusalParts(groups, options)?.reason ?? null;
 }
 
 /** The members of each group, in document order, keyed by group id. */

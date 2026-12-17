@@ -16,7 +16,7 @@ import { resolvePercentOff } from '@/lib/quote-options';
 import { prisma } from '@/lib/db';
 import { Prisma } from '@prisma/client';
 import { revokeMagicLinksForCard } from '@/lib/magic-link';
-import { optionsRefusal, optionFromRow, groupFromRow } from '@/lib/quote-options';
+import { optionsRefusalParts, optionFromRow, groupFromRow } from '@/lib/quote-options';
 
 export type FrozenQuote = {
   id: string;
@@ -237,11 +237,13 @@ export async function freezeQuoteVersion(args: {
       where: { quote_version_id: created.id }, orderBy: { position: 'asc' },
     });
     if (frozenOptions.length) {
-      const bad = optionsRefusal(
+      const bad = optionsRefusalParts(
         frozenGroups.map((g: any) => groupFromRow(g)),
         frozenOptions.map((o: any) => optionFromRow(o)),
       );
-      if (bad) throw new Error(`OPTIONS_UNSENDABLE:${bad}`);
+      // Fault AND fix, composed HERE where both are known, so the endpoint adds no punctuation it
+      // would have to guess at. Staff read this sentence and nothing else.
+      if (bad) throw new Error(`OPTIONS_UNSENDABLE:${bad.reason}. ${bad.remedy}`);
     }
 
     return {

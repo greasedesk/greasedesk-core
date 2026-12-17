@@ -121,6 +121,10 @@ try {
   check('  …and the message NAMES the group', /Supply Thermostat/.test(rA.body?.message ?? ''),
     JSON.stringify(rA.body?.message ?? rA.raw.slice(0, 120)));
   check('  …and says what is wrong with it', /at least two alternatives/i.test(rA.body?.message ?? ''), 'the rule, in words');
+  // A refusal that only names the fault sends staff to support. This one names the two ways out.
+  check('  …AND how to fix it, in the words of the screen they are on',
+    /Add another alternative, or remove the group and offer the work as a single option\./.test(rA.body?.message ?? ''),
+    JSON.stringify(rA.body?.message ?? ''));
   check('  …under a code a client can branch on', rA.body?.code === 'options_unsendable', String(rA.body?.code));
   check('  …and NOTHING was frozen', (await versionsOn(A)) === 0, `${await versionsOn(A)} version(s) — a refused send must leave no debris`);
 
@@ -132,6 +136,28 @@ try {
   check('the send is refused', rC.status === 409, `HTTP ${rC.status}`);
   check('  …naming the group', /Brakes/.test(rC.body?.message ?? ''), JSON.stringify(rC.body?.message ?? rC.raw.slice(0, 120)));
   check('  …and saying it is an option, not a group', /no extras to add/i.test(rC.body?.message ?? ''), 'the rule, in words');
+  check('  …and how to fix THAT one, which is a different fix',
+    /Add an extra, or remove the group and offer the base as a single option\./.test(rC.body?.message ?? ''),
+    JSON.stringify(rC.body?.message ?? ''));
+
+  console.log('\n— an option in NO group: the refusal wider than the two asked for —');
+  // optionFromRow turns a null group_id into `ungrouped:<id>`, which matches no group on the
+  // document: unrenderable, unchoosable, and already refused by acceptQuote. Refusing it at the
+  // send only moves the failure forward — but it must still say what to DO, because "belongs to a
+  // group that is not on this quote" describes a database row, not anything on the screen.
+  const U = await mkCard();
+  const dU = await prisma.quoteOptionDraft.create({
+    data: { job_card_id: U.card.id, kind: 'addition', group_id: null, position: 1, title: 'Cambelt kit' },
+    select: { id: true },
+  });
+  await prisma.jobCardItem.create({ data: { job_card_id: U.card.id, item_type: 'fixed', description: 'Cambelt kit', qty: 1, unit_price: 100, vat_rate: 20, labour_outsourced: false, option_draft_id: dU.id } });
+  const rU = await send(U);
+  check('the send is refused', rU.status === 409, `HTTP ${rU.status}`);
+  check('  …naming the option', /Cambelt kit/.test(rU.body?.message ?? ''), JSON.stringify(rU.body?.message ?? rU.raw.slice(0, 140)));
+  check('  …and telling staff to rebuild the choice or remove the option',
+    /Rebuild the choice it belongs to, or remove the option\./.test(rU.body?.message ?? ''),
+    JSON.stringify(rU.body?.message ?? ''));
+  check('  …and froze nothing', (await versionsOn(U)) === 0, `${await versionsOn(U)} version(s)`);
 
   // ════════════════════════════════════════════════════════════════════════════════════════════
   console.log('\n— THE CASE THE DRAFTS CANNOT SEE: a good group that FREEZES to a bad one —');
