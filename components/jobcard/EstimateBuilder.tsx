@@ -776,6 +776,30 @@ const EstimateBuilder = forwardRef<EstimateHandle, Props>(function EstimateBuild
             return (
               <div key={g.id} className="rounded-lg border border-line p-3 mb-2"
                 data-testid="group-editor" data-group={g.id} data-shape={g.shape}>
+                {/*
+                  ── A GROUP THAT IS NOT YET A CHOICE SAYS SO, AND IS NOT DELETED ────────────────
+                  A pick_one with one member and an extras group with nothing to add are both
+                  unsendable (lib/quote-options), and the send now refuses them. Saying so here is
+                  what stops somebody discovering it at the acceptance, days later, which is how
+                  TMBS met a "Supply Thermostat" group holding a single option.
+
+                  WARNED, NOT AUTO-REMOVED, deliberately. One alternative is the NORMAL state two
+                  seconds after "Add a choice": removing it on save would delete work somebody is
+                  in the middle of, and it would do it silently, contradicting what is on screen.
+                  A control that undoes your last action for you is worse than one that waits. The
+                  "Remove" button beside this is the same action, taken by the person whose
+                  estimate it is — and the send is the gate that cannot be talked past.
+                */}
+                {(g.shape === 'pick_one' ? mine.length < 2 : !mine.filter((x) => !x.o.is_base).length) && (
+                  <p className="mb-2 text-xs text-danger" data-testid="group-incomplete">
+                    {g.shape === 'pick_one'
+                      ? (mine.length === 1
+                        ? `This choice has only one option, so there is nothing to choose between — add another, or remove the group.`
+                        : `This choice has no options yet — add at least two, or remove the group.`)
+                      : `This group has nothing to add on top, so it is an option rather than a group — add an extra, or remove the group.`}
+                    {' '}The quote cannot be sent until it is one or the other.
+                  </p>
+                )}
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs uppercase tracking-wide text-muted">
                     {g.shape === 'pick_one' ? 'Choose one of' : 'Plus any of'}

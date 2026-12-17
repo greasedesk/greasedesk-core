@@ -415,6 +415,15 @@ function Respond({ token, doc }: { token: string; doc: SerializedDoc }) {
   const nothingChosenYet = !Object.values(byGroup).some((a) => Array.isArray(a) && a.length > 0);
   const totalNotYetKnown = nothingChosenYet && (doc.lines?.length ?? 0) === 0;
   const printed = hasOptions ? printedQuote(main, optionGroups as any, opts as any) : null;
+  /**
+   * ── A DOCUMENT WHOSE CHOICES CANNOT BE ANSWERED ─────────────────────────────────────────────
+   * Quotes sent before 2026-12-17 can carry a group with one alternative (the send now refuses to
+   * make one). It renders as a perfectly ordinary choice, the customer picks the only thing in it,
+   * and the acceptance then refuses with "this quote has changed" — which is not true and not
+   * actionable. So the page says so up front instead of offering a form that cannot be submitted.
+   * The reason itself is the garage's business, not the customer's: they get the plain version.
+   */
+  const cannotAnswer = !!doc.optionsUnsendable;
 
   if (outcome === 'accepted') {
     return (
@@ -446,7 +455,7 @@ function Respond({ token, doc }: { token: string; doc: SerializedDoc }) {
           Hidden when printing — a printed radio button is a decision nobody can see the answer to.
           Each variation group offers "None of these" FIRST and selected: declining them all is a
           legitimate answer and the page must not imply otherwise. */}
-      {hasOptions && (
+      {hasOptions && !cannotAnswer && (
         <div className="mb-5 print:hidden" data-testid="quote-options">
           {(printed?.groups ?? []).map((g) => {
             const picked = byGroup[g.groupId] ?? [];
@@ -573,11 +582,26 @@ function Respond({ token, doc }: { token: string; doc: SerializedDoc }) {
         </div>
       )}
 
+      {cannotAnswer && (
+        <div className="mb-3 rounded-lg border border-line bg-surface-muted p-3" data-testid="quote-not-answerable">
+          <p className="text-sm font-semibold text-ink">This quote cannot be accepted online.</p>
+          <p className="mt-1 text-sm text-muted">
+            There is a problem with the choices on it, so we need to send you a corrected version before
+            you accept. Please contact the garage and they will sort it out — nothing is lost.
+          </p>
+        </div>
+      )}
+
       <div className="flex flex-col sm:flex-row gap-2 print:hidden">
-        <button type="button" disabled={busy !== null} onClick={() => respond('accept')}
-          className="flex-1 text-sm font-semibold rounded-lg px-4 py-3 bg-accent hover:bg-accent-hover text-white disabled:opacity-50">
-          {busy === 'accept' ? 'Accepting…' : 'Accept quote'}
-        </button>
+        {/* NO ACCEPT BUTTON when the choices cannot be answered: it would refuse every time it was
+            pressed. Decline STAYS — a customer who does not want the work should not have to ring
+            up to say so, and declining never goes through the acceptance path. */}
+        {!cannotAnswer && (
+          <button type="button" disabled={busy !== null} onClick={() => respond('accept')}
+            className="flex-1 text-sm font-semibold rounded-lg px-4 py-3 bg-accent hover:bg-accent-hover text-white disabled:opacity-50">
+            {busy === 'accept' ? 'Accepting…' : 'Accept quote'}
+          </button>
+        )}
         <button type="button" disabled={busy !== null} onClick={() => respond('decline')}
           className="flex-1 text-sm font-semibold rounded-lg px-4 py-3 bg-surface-muted border border-line text-ink disabled:opacity-50">
           {busy === 'decline' ? 'Declining…' : 'Decline quote'}

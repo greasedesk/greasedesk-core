@@ -339,12 +339,24 @@ try {
     const v2 = await prisma.vehicle.create({ data: { group_id: ZZ_GROUP, registration: `${XQ}02`, registration_normalized: `${XQ}02` }, select: { id: true } });
     const card2 = await prisma.jobCard.create({ data: { group_id: ZZ_GROUP, site_id: site.id, customer_id: c2.id, vehicle_id: v2.id, status: 'quoted' }, select: { id: true } });
 
-    const dPump = await prisma.quoteOptionDraft.create({ data: { job_card_id: card2.id, kind: 'addition', position: 1, title: 'Water pump',
+    /**
+     * GROUPS, since 2026-12-17. These drafts were written in the RETIRING FLAT SHAPE — `kind` plus
+     * `group_key`, no group_id — which is what this gate's own header calls "the retiring flat
+     * shape and nothing reads them any more". They froze to options with group_id NULL, which
+     * optionFromRow turns into `ungrouped:<id>`: unrenderable and unchoosable, and refused by
+     * acceptQuote. The send now refuses it too, so the fixture says what the builder would write.
+     * What the clauses below test — the draft→frozen copy, the per-line incentive resolution and
+     * the lineless skip — is unchanged.
+     */
+    const gExtra2 = await prisma.quoteOptionGroupDraft.create({ data: { job_card_id: card2.id, shape: 'base_plus_extras', position: 1, title: 'You can also add' }, select: { id: true } });
+    const gSvc2 = await prisma.quoteOptionGroupDraft.create({ data: { job_card_id: card2.id, shape: 'pick_one', position: 2, title: 'Service level' }, select: { id: true } });
+    const dPump = await prisma.quoteOptionDraft.create({ data: { job_card_id: card2.id, kind: 'addition', group_id: gExtra2.id, position: 1, title: 'Water pump',
       incentive_kind: 'amount_off', incentive_label: '50 off', incentive_ex_pennies: 5000, incentive_vatable: true, incentive_gross_off_pennies: 6000 }, select: { id: true } });
-    const dGold = await prisma.quoteOptionDraft.create({ data: { job_card_id: card2.id, kind: 'variation', position: 2, group_key: 'service', title: 'Gold' }, select: { id: true } });
-    const dSilver = await prisma.quoteOptionDraft.create({ data: { job_card_id: card2.id, kind: 'variation', position: 3, group_key: 'service', title: 'Silver' }, select: { id: true } });
-    /** A draft option nobody put a line on. Not an offer — see the clause below. */
-    await prisma.quoteOptionDraft.create({ data: { job_card_id: card2.id, kind: 'addition', position: 4, title: 'Nothing on it' } });
+    const dGold = await prisma.quoteOptionDraft.create({ data: { job_card_id: card2.id, kind: 'variation', group_id: gSvc2.id, position: 2, group_key: 'service', title: 'Gold' }, select: { id: true } });
+    const dSilver = await prisma.quoteOptionDraft.create({ data: { job_card_id: card2.id, kind: 'variation', group_id: gSvc2.id, position: 3, group_key: 'service', title: 'Silver' }, select: { id: true } });
+    /** A draft option nobody put a line on. Not an offer — see the clause below. It sits in the
+     *  extras group beside the pump, which SURVIVES the skip, so the group is still a group. */
+    await prisma.quoteOptionDraft.create({ data: { job_card_id: card2.id, kind: 'addition', group_id: gExtra2.id, position: 4, title: 'Nothing on it' } });
 
     const item = (description, unit_price, vat_amount, option_draft_id) => ({
       job_card_id: card2.id, description, qty: 1, unit_price, vat_rate: 20, vat_amount,

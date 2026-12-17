@@ -159,10 +159,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     : await reachabilityForJobCard(prisma, card.id, channel);
   const unreachableReason = reach?.ok ? null : (reach?.reason ?? 'The vehicle has no current owner, so there is nobody to send to.');
 
-  // A NEW send supersedes anything already out AND kills its link, before the new one exists — an
-  // old set of figures must never be acceptable once a newer offer has been made.
-  await revokeMagicLinksForCard(card.id, 'superseded');
-
   let frozen;
   try {
     frozen = await freezeQuoteVersion({
@@ -174,8 +170,33 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     });
   } catch (e: any) {
     if (e?.message === 'NO_LINES') return res.status(400).json({ message: 'Add at least one line to the estimate before sending it.' });
+    /**
+     * A CHOICE THAT IS NOT A CHOICE, caught HERE rather than at the acceptance days later. The
+     * reason is written by lib/quote-options and names the group, because "options invalid" sends
+     * somebody hunting through an estimate to find which one.
+     */
+    if (String(e?.message ?? '').startsWith('OPTIONS_UNSENDABLE:')) {
+      return res.status(409).json({
+        code: 'options_unsendable',
+        message: `This quote can't be sent yet: ${String(e.message).slice('OPTIONS_UNSENDABLE:'.length)}.`,
+      });
+    }
     throw e;
   }
+
+  /**
+   * ── THE REVOKE RUNS ONLY ONCE THE NEW VERSION EXISTS (moved 2026-12-17) ───────────────────────
+   * A new send supersedes anything already out and kills its link, and it must still do so before
+   * the new link is minted below — an old set of figures must never be acceptable once a newer
+   * offer has been made, and two live links is the state that allows it.
+   *
+   * But it used to run BEFORE the freeze, so any refusal in there — NO_LINES, and now a broken
+   * choice — killed the quote the customer was holding on its way to saying no. The garage would
+   * fix the estimate and re-send, which is fine; the customer clicking the link they already had
+   * in the meantime was not. The invariant only needs the revoke before the MINT, not before the
+   * freeze, so it sits here where a refusal above leaves the live quote untouched.
+   */
+  await revokeMagicLinksForCard(card.id, 'superseded');
 
   const recipient = reach?.ok ? reach.address.trim() : '';
   // THE NOTE IS EMAIL-ONLY, and the quote_ready/quote_revised SMS renderers ignore it — a useful

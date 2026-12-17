@@ -285,6 +285,8 @@ const TIERS = {
     'advisory-overdue-gate',
     // SLOW: six quotes, three staff doors and the customer link, plus the Quote tab in a browser.
     'staff-accept-options-gate',
+    // SLOW: seven quotes through the real send endpoint, plus the customer page in a browser.
+    'quote-send-options-gate',
     'marketing-send-gate', 'messages-tab-gate', 'mot-capture-gate', 'mot-refresh-gate',
     'observations-gate', 'oil-level-gate', 'quote-invoice-sms-gate', 'service-schedule-gate',
     'tyre-form-memory-gate', 'phone-capture-timing', 'marketing-call-view-gate',

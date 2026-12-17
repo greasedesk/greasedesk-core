@@ -16,6 +16,7 @@ import { resolvePercentOff } from '@/lib/quote-options';
 import { prisma } from '@/lib/db';
 import { Prisma } from '@prisma/client';
 import { revokeMagicLinksForCard } from '@/lib/magic-link';
+import { optionsRefusal, optionFromRow, groupFromRow } from '@/lib/quote-options';
 
 export type FrozenQuote = {
   id: string;
@@ -209,6 +210,38 @@ export async function freezeQuoteVersion(args: {
           ...r, quote_version_id: created.id, option_id: opt.id, position: 1000 + d.position * 100 + i,
         })),
       });
+    }
+
+    /**
+     * ── A BROKEN CHOICE MUST NOT LEAVE THE BUILDING (2026-12-17) ───────────────────────────────
+     * optionsRefusal knew since 2026-10-12 that a choice needs two alternatives and that extras
+     * need something to hang off. Its only caller was acceptQuote — the LAST step — so a quote
+     * with a one-alternative group printed, went out, sat in an inbox, and failed days later at
+     * the acceptance, naming a fault created here. TMBS hit exactly that with a "Supply
+     * Thermostat" group holding one option.
+     *
+     * ── ON THE FROZEN ROWS, NOT THE DRAFTS, AND THAT IS THE WHOLE POINT ────────────────────────
+     * The loop above SKIPS a draft option with no lines. So a builder holding two good
+     * alternatives can freeze to ONE, and a check reading the drafts would pass the very document
+     * about to be wrong. These are the rows the customer receives and the rows acceptQuote will
+     * judge — so they are the rows the send judges, through the same function and the same
+     * translation. Two readings of one rule is how the send and the acceptance come to disagree.
+     *
+     * INSIDE THE TRANSACTION, so a refusal rolls the version, its lines and its options back and
+     * leaves nothing half-sent.
+     */
+    const frozenGroups = await tx.quoteOptionGroup.findMany({
+      where: { quote_version_id: created.id }, orderBy: { position: 'asc' },
+    });
+    const frozenOptions = await tx.quoteOption.findMany({
+      where: { quote_version_id: created.id }, orderBy: { position: 'asc' },
+    });
+    if (frozenOptions.length) {
+      const bad = optionsRefusal(
+        frozenGroups.map((g: any) => groupFromRow(g)),
+        frozenOptions.map((o: any) => optionFromRow(o)),
+      );
+      if (bad) throw new Error(`OPTIONS_UNSENDABLE:${bad}`);
     }
 
     return {

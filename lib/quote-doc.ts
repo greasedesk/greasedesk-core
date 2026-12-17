@@ -1,4 +1,4 @@
-import { optionFromRow, groupFromRow, type GroupLite } from '@/lib/quote-options';
+import { optionFromRow, groupFromRow, optionsRefusal, type GroupLite } from '@/lib/quote-options';
 /**
  * File: lib/quote-doc.ts
  * THE resolver of a QUOTE's renderable document — the sibling of lib/invoice-doc, deliberately
@@ -70,6 +70,11 @@ export type QuoteDoc = {
   /** The GROUPS those options sit in. Shipped together because the shape decides what choosing
    *  means, and a document that rendered options without them would be guessing (lib/quote-options). */
   optionGroups: GroupLite[];
+  /** NULL when the choices on this document can be answered; otherwise the reason they cannot,
+   *  naming the group. Sent quotes from before 2026-12-17 can carry a group with one alternative:
+   *  it renders as a choice and acceptQuote then refuses it, so a renderer needs to be able to say
+   *  so before offering the form. See lib/quote-options::optionsRefusal. */
+  optionsUnsendable: string | null;
   totals: InvoiceTotals;
   currency: string;
   locale: string;
@@ -131,6 +136,10 @@ export async function buildQuoteDoc(quoteVersionId: string, expiresAt: Date): Pr
   const veh = v.job_card?.vehicle;
   const desc = [veh?.make, veh?.model, veh?.colour].filter(Boolean).join(' ') || null;
 
+  // Built before the literal so the verdict below judges exactly what the document carries.
+  const docOptions = (vv.options ?? []).map((o: any) => optionFromRow(o));
+  const docGroups = (vv.option_groups ?? []).map((g: any) => groupFromRow(g));
+
   return {
     quoteVersionId: v.id,
     jobCardId: v.job_card_id,
@@ -159,8 +168,17 @@ export async function buildQuoteDoc(quoteVersionId: string, expiresAt: Date): Pr
     revisionNote: vv.note || null,
     lines,
     // ONE TRANSLATION, shared with the acceptance path — see lib/quote-options::optionFromRow.
-    options: (vv.options ?? []).map((o: any) => optionFromRow(o)),
-    optionGroups: (vv.option_groups ?? []).map((g: any) => groupFromRow(g)),
+    options: docOptions,
+    optionGroups: docGroups,
+    /**
+     * ── CAN THIS DOCUMENT'S CHOICES BE ANSWERED AT ALL? ───────────────────────────────────────
+     * The send refuses a broken set from 2026-12-17, but documents sent BEFORE that are already
+     * in customers' inboxes — a group with one alternative renders as a choice, the customer
+     * picks the only thing in it, and acceptQuote then refuses. Asked HERE, once, so every
+     * renderer of this doc can say so up front instead of offering a form that cannot be
+     * submitted. NULL = answerable; a string = the reason, naming the group.
+     */
+    optionsUnsendable: docOptions.length ? optionsRefusal(docGroups, docOptions) : null,
     totals,
     currency: v.job_card?.site?.currency_code ?? 'GBP',
     locale: v.job_card?.site?.locale ?? 'en-GB',
